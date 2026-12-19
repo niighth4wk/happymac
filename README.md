@@ -2,7 +2,7 @@
   <img src="images/happymac_wordmark.png" width="500" alt="HappyMac running System 7.5 on the Macintosh Quadra 840AV">
 </p>
 <p align="center">
-  <img src="images/demo.png" width="350" alt="HappyMac running System 7.5 on the Macintosh Quadra 840AV">
+  <img src="images/demo.png" width="450" alt="HappyMac running System 7.5 on the Macintosh Quadra 840AV">
 </p>
 <p align="center">
   <em>HappyMac running Mac OS 8.1 on an emulated Macintosh Quadra 840AV.</em>
@@ -50,7 +50,7 @@ If done correctly, the compiled binaries, alongside its dependencies, should app
 
 **Linux:**
 
-Compiling on Linux requires you to open your favorite terminal of choice, navigate to the source code directory, and run the following commands inside that directory. These build commands were tested inside of **Ubuntu 22.04***, but you may adjust package names and package installation accordingly.
+Compiling on Linux requires you to open your favorite terminal of choice, navigate to the source code directory, and run the following commands inside that directory. These build commands were tested inside of **Ubuntu 22.04**, but you may adjust package names and package installation accordingly.
 ```
 sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6svg6-dev libgl-dev
 cmake -S . -B build -G Ninja
