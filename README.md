@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="images/happymac_wordmark.png" width="500" alt="HappyMac running System 7.5 on the Macintosh Quadra 840AV">
+  <img src="images/happymac_wordmark.png" width="500" alt="HappyMac">
 </p>
 <p align="center">
-  <img src="images/demo.png" width="450" alt="HappyMac running System 7.5 on the Macintosh Quadra 840AV">
+  <img src="images/demo.png" width="450" alt="HappyMac running Mac OS 8.1 on the Macintosh Quadra 840AV">
 </p>
 <p align="center">
   <em>HappyMac running Mac OS 8.1 on an emulated Macintosh Quadra 840AV.</em>
@@ -11,8 +11,11 @@
 ## Introduction
 > [!WARNING]
 > HappyMac in its current state is not perfect and therefore, the emulator has a small chance to be unstable, and some machines could be slow on lower-end computers. For the development status of each machine, you may check [here](placeholder).
+
+> [!NOTE]
+> As of right now, no PowerPC machines are available in the current stable release, although they will pop up in a near-future development release. Stay tuned!
 ### What is HappyMac?
-HappyMac is a **hardware-accurate** Macintosh emulator capable of emulating various Motorola 68k and PowerPC Macintosh systems, with the goal of being able to run classic Macintosh software on real hardware.
+HappyMac is a **hardware-accurate** Macintosh emulator capable of emulating various Motorola 68k and PowerPC Macintosh systems, aiming to run classic Macintosh software exactly as the original hardware did.
 ### Compatibility
 HappyMac supports computers utilizing the **x64** architecture running **Windows 10, version 1809** or later. A Linux release also exists, though it has undergone less testing than the Windows one. To run it, a Linux distribution with **glibc 2.34 or later with support for Qt 6.2 and above** is required.
 
@@ -23,11 +26,11 @@ HappyMac comes with precompiled binaries that you can download [here](placeholde
 
 ## Usage
 ### Emulator
-Running `happymac` opens the **Machine Manager**. Creating a machine is straightforward, simply navigate to **File > New Machine**, adjust and tweak the machine's preferences to your liking, then start it with **Machine > Start**.
+Running `happymac` opens the **Machine Manager**. Creating a machine is straightforward. Simply navigate to **File > New Machine**, adjust and tweak the machine's preferences to your liking, then start it with **Machine > Start**.
 
 By default, created machines land inside of `Documents/HappyMac` (unless you choose another location, this setting can be adjusted via the Machine Manager preferences). This folder holds its settings, parameter RAM, and screenshots. 
 ### Disk Browser
-HappyMac ships with a neat little thing called the **Disk Browser**, as the name says, it allows you to browse HFS, HFS+, System V, and other Macintosh disks via a Finder-like interface, allowing you to modify writable disks to your liking without starting up the machine. You may access it by navigating to **File > Open Disk Image...** inside the Machine Manager, or by clicking **Browse..** in the Hard Disks, Floppy, or CD-ROM tabs in machine settings, as long as a valid disk image is selected.
+HappyMac ships with a neat little thing called the **Disk Browser**. As the name says, it allows you to browse HFS, HFS+, System V, and other Macintosh disks via a Finder-like interface, allowing you to modify writable disks to your liking without starting up the machine. You may access it by navigating to **File > Open Disk Image...** inside the Machine Manager, or by clicking **Browse...** in the Hard Disks, Floppy, or CD-ROM tabs in machine settings, as long as a valid disk image is selected.
 
 ## Building
 Building requires CMake 3.21 or later, Ninja, a C++20 compiler, such as GCC 11 or later, and Qt 6.2 (use the MinGW build for Windows!) and above. While optional, Qt Svg is recommended to be installed for images and the such to display properly. The build commands listed below assume Qt 6.8.3 is installed, with the `Qt` directory stored inside of the C:\ drive on Windows.
@@ -58,7 +61,7 @@ cmake --build build
 ```
 If you use Qt's own installer instead, add `-DCMAKE_PREFIX_PATH=$HOME/Qt/6.8.3/gcc_64` to the first `cmake` command. If done correctly, the compiled binary should appear in `build`.
 
-Sound on Linux goes through ALSA, which PulseAudio and PipeWire desktops route to their own output, without ALSA, the machine runs silent. HappyMac prefers X11 as mouse capture may not work as intended on a Wayland system (although XWayland works fine). Set `QT_QPA_PLATFORM` to choose otherwise.
+Sound on Linux goes through ALSA, which PulseAudio and PipeWire desktops route to their own output. Without ALSA, the machine runs silent. HappyMac prefers X11 as mouse capture may not work as intended on a Wayland system (although XWayland works fine). Set `QT_QPA_PLATFORM` to choose otherwise.
 
 Adding `-DHAPPYMAC_RUNNER=ON` to the first `cmake` command also builds `happymac-run`, an optional, headless diagnostic runner for development and debugging.
 
