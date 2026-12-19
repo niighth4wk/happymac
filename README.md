@@ -10,7 +10,7 @@
 
 ## Introduction
 > [!WARNING]
-> HappyMac in its current state is not perfect and therefore, the emulator has a small chance to be unstable, and some machines could be slow on lower-end computers. For the development status of each machine, you may check [here](placeholder).
+> HappyMac in its current state is not perfect and therefore, the emulator has a small chance to be unstable, and some machines could be slow on lower-end computers. For the development status of each machine, you may check [here](https://github.com/niighth4wk/happymac/blob/main/status.md).
 
 > [!NOTE]
 > As of right now, no PowerPC machines are available in the current stable release, although they will pop up in a near-future development release. Stay tuned!
@@ -20,7 +20,7 @@ HappyMac is a **hardware-accurate** Macintosh emulator capable of emulating vari
 HappyMac supports computers utilizing the **x64** architecture running **Windows 10, version 1809** or later. A Linux release also exists, though it has undergone less testing than the Windows one. To run it, a Linux distribution with **glibc 2.34 or later with support for Qt 6.2 and above** is required.
 
 ## Installation
-HappyMac comes with precompiled binaries that you can download [here](placeholder). Simply download the release of your choice, extract it, and run the `happymac` executable. Keep in mind this project does not provide any ROMs, firmware, installation media or any other software to avoid copyright issues. You must provide them yourself.
+HappyMac comes with precompiled binaries that you can download [here](https://github.com/niighth4wk/happymac/releases/tag/stable). Simply download the release of your choice, extract it, and run the `happymac` executable. Keep in mind this project does not provide any ROMs, firmware, installation media or any other software to avoid copyright issues. You must provide them yourself.
 
 *(On Linux, you may have to install Qt 6.2 or higher and ALSA for sound support using your package manager of choice before launching the application. You may also have to run `chmod` to make the application executable.)*
 
