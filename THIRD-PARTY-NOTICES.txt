@@ -1,0 +1,36 @@
+HappyMac itself is under the GNU General Public License version 3 or later
+(LICENSE). It uses or is derived from the following. Their licenses are in
+the "licenses" folder beside this file.
+
+The release downloads carry their own notices, for what each one bundles:
+notices/windows/THIRD-PARTY-NOTICES.txt and notices/linux/THIRD-PARTY-NOTICES.txt.
+"cmake --build BUILD --target portable" puts the one for its platform in the
+portable folder.
+
+
+Qt 6
+----
+Copyright (C) The Qt Company Ltd. and other contributors.
+
+HappyMac is built against the Qt libraries (Qt Core, Qt Gui, Qt Widgets and
+the plugins they load), used under the GNU Lesser General Public License
+version 3. You may view these licenses inside of licenses/LGPL-3.0.txt and
+licenses/GPL-3.0.txt. Qt is not part of this source; its source code is
+available from https://download.qt.io/ and https://code.qt.io/.
+
+
+Unicode Character Database
+-------------------------------------
+The case-folding table for HFS Plus file names is derived from the Unicode
+Character Database 2.1.2 (UnicodeData.txt), Copyright (C) 1991-2026 Unicode,
+Inc. Its license, the Unicode License v3, is in licenses/UNICODE.txt.
+
+
+Apple's Mac OS encoding mapping tables
+-------------------------------------
+The tables that turn file names in the Mac OS Roman, Japanese, Chinese,
+Korean, Arabic, Hebrew, Greek, Cyrillic, Central European and other Mac OS
+encodings into Unicode are derived from Apple's mapping tables, published at
+https://www.unicode.org/Public/MAPPINGS/VENDORS/APPLE/
+("(c) 1994-2005 by Apple Computer, Inc."). Apple makes no warranty or
+representation with respect to these tables and the included data.
