@@ -66,6 +66,10 @@ public:
             for (auto& o : observers_) o(level_);
         }
     }
+    // a net with no pull resistor: undriven, it keeps the level it last had on its
+    // own capacitance (over the microseconds a handshake leaves it released)
+    void setUnterminated() { unterminated_ = true; }
+    bool unterminated() const { return unterminated_; }
     // no driver holds the net
     bool floating() const {
         for (size_t i = 0; i < enabled_.size(); ++i) if (enabled_[i]) return false;
@@ -75,6 +79,7 @@ public:
 
 private:
     bool resolve() const {
+        if (unterminated_ && floating()) return level_;
         bool any = false;
         switch (combine_) {
             case Combine::WiredOr:
@@ -99,6 +104,7 @@ private:
     std::string name_;
     Combine combine_;
     bool idle_ = false;
+    bool unterminated_ = false;
     std::vector<bool> levels_;
     std::vector<bool> enabled_;
     std::vector<Observer> observers_;

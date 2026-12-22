@@ -58,17 +58,35 @@ public:
     // a port pin or irq pin changed outside
     void irqChanged();
 
-    M68hc05& cpu() { return cpu_; }
-    uint8_t peek(uint16_t a) { return read(a); }
+    // the emulator's own: between its port writes the chip is run ahead of
+    // the board's time, its port reads kept; an input pin that changes first
+    // (inputChanged) puts it back and runs it again to that time. off by default
+    void setRunAhead(bool on);
+    void inputChanged() { settle(); }
+    // port bits only something as quiet as this chip reads (the adb wire): a
+    // change to them alone is not one the board sees
+    void setUnseenBits(unsigned port, uint8_t bits) { unseen_[port] = bits; }
+    unsigned long long aheadInstructions() const { return aheadInstructions_; }
+    unsigned long long aheadSettles() const { return aheadSettles_; }
+
+    M68hc05& cpu() { settle(); return cpu_; }
+    uint8_t peek(uint16_t a) { settle(); return read(a); }
     // write ram from outside, as a battery restore
     void poke(uint16_t a, uint8_t v) {
+        settle();
         if (a >= kRamLowBase && a < kRamTop) ram_[a - kRamLowBase] = v;
     }
     uint8_t latch(unsigned p) const { return latch_[p]; }
     uint8_t direction(unsigned p) const { return ddr_[p]; }
     bool fastClock() const { return (clock_ & kPllOn) && (clock_ & kBusFast); }
-    uint8_t parameterRam(unsigned i) const { return ram_[0x0100 - kRamLowBase + (i & 0xFF)]; }
-    void setParameterRam(unsigned i, uint8_t v) { ram_[0x0100 - kRamLowBase + (i & 0xFF)] = v; }
+    uint8_t parameterRam(unsigned i) {
+        settle();
+        return ram_[0x0100 - kRamLowBase + (i & 0xFF)];
+    }
+    void setParameterRam(unsigned i, uint8_t v) {
+        settle();
+        ram_[0x0100 - kRamLowBase + (i & 0xFF)] = v;
+    }
     // instrument: the firmware's own ram writes
     using RamHook = std::function<void(uint16_t address, uint8_t value, uint16_t pc)>;
     void onRamWrite(RamHook h) { ramHook_ = std::move(h); }
@@ -87,6 +105,25 @@ private:
     void beginInstruction();
     void carryOut(uint64_t unit, unsigned readAt, unsigned writeAt);
     void flushDrives();
+    uint64_t stepOnce(uint64_t unit);
+
+    // --- running ahead ---
+    struct Saved {
+        M68hc05::State cpu;
+        std::array<uint8_t, kRamTop - kRamLowBase> ram{};
+        uint8_t port3 = 0, clock = 0, timer = 0, tick = 0;
+        uint32_t timerCycles = 0;
+        uint64_t secondPhase = 0;
+        bool irqLatched = false, irqLevel = true;
+    };
+    void save(Saved& s) const;
+    void load(const Saved& s);
+    bool writesPortNext();
+    bool mayRunAhead() const;
+    void runAhead(Tick begin);
+    void settle();
+    // instructions per run ahead: halved by a run put back, doubled by one that stands
+    static constexpr unsigned kAheadLeast = 16, kAheadMost = 4096;
 
     enum : uint8_t { kClock = 0x07, kTimer = 0x08, kCounter = 0x09, kTick = 0x12 };
     enum : uint8_t { kTimerRate = 0x03 };
@@ -119,8 +156,21 @@ private:
     Scheduler* scheduler_ = nullptr;
     Tick ticksPerFastCycle_ = 0;
     Scheduler::Handle next_ = 0, flush_ = 0;
+    // what each port last drove (direction, latch), for telling a change
+    std::array<uint32_t, kPorts> driven_{0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    std::array<uint8_t, kPorts> unseen_{};
     bool holdDrives_ = false;
     uint8_t heldDrives_ = 0;
+    // run ahead: the chip at the run's start, its first instruction's start,
+    // how many ran, and each port read's value in order
+    bool runAheadOn_ = false;
+    bool ahead_ = false, recording_ = false, replaying_ = false;
+    Saved saved_;
+    Tick savedBegin_ = 0;
+    unsigned aheadCount_ = 0, aheadLimit_ = kAheadMost;
+    std::vector<uint8_t> reads_;
+    size_t replayAt_ = 0;
+    unsigned long long aheadInstructions_ = 0, aheadSettles_ = 0;
 };
 
 }  // namespace happymac

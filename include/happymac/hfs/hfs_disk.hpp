@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "happymac/media/macbinary.hpp"
+
 namespace happymac::hfs {
 
 // one volume: where it lies in the disk
@@ -18,7 +20,7 @@ struct Partition {
 };
 
 // a disk image file: blocks, container, hfs volumes
-// raw, disk copy 4.2 or vhd; partitions from the apple partition map
+// raw, disk copy 4.2 or vhd, any of them in a macbinary file; partitions from the apple partition map
 // cd images: iso as is; raw 2352-byte bin unwrapped and rewrapped
 class DiskFile {
 public:
@@ -59,6 +61,9 @@ private:
     std::vector<uint8_t> tags_;  // Disk Copy 4.2 only
     std::string diskCopyName_;
     uint8_t diskCopyEncoding_ = 0, diskCopyFormat_ = 0;
+    std::optional<macbinary::Wrapper> macBinary_;  // the file's wrapper, kept for saving
+    // the container's bytes, before any macbinary wrapper
+    std::optional<std::vector<uint8_t>> containerBytes(std::string* why) const;
 };
 
 // the same walk over blocks held elsewhere

@@ -47,6 +47,7 @@ add_library(happymac-core STATIC
     src/machines/hosts_powerbook500.cpp
     src/machines/hosts_quadra605.cpp
     src/machines/hosts_quadra700.cpp
+    src/machines/hosts_powermac.cpp
     # cpu/m68k
     src/cpu/m68k/m68000.cpp
     src/cpu/m68k/m68000_arith.cpp
@@ -70,6 +71,20 @@ add_library(happymac-core STATIC
     src/cpu/m68k/m68000_pmmu.cpp
     src/cpu/m68k/mc68040_mmu.cpp
     src/cpu/m68k/mc68881.cpp
+    # cpu/ppc
+    src/cpu/ppc/ppc601.cpp
+    src/cpu/ppc/ppc601_branch.cpp
+    src/cpu/ppc/ppc601_disasm.cpp
+    src/cpu/ppc/ppc601_float.cpp
+    src/cpu/ppc/ppc601_idle.cpp
+    src/cpu/ppc/ppc601_fast_blocks.cpp
+    src/cpu/ppc/ppc601_jit.cpp
+    src/cpu/ppc/ppc601_fpu.cpp
+    src/cpu/ppc/ppc601_integer.cpp
+    src/cpu/ppc/ppc601_loadstore.cpp
+    src/cpu/ppc/ppc601_mmu.cpp
+    src/cpu/ppc/ppc601_cache.cpp
+    src/cpu/ppc/ppc601_timing.cpp
     # cpu/m6502
     src/cpu/m6502/w65c02.cpp
     src/cpu/m6502/w65c02_disasm.cpp
@@ -102,6 +117,7 @@ add_library(happymac-core STATIC
     src/devices/floppy/iwm.cpp
     src/devices/floppy/new_age.cpp
     src/devices/floppy/swim.cpp
+    src/devices/floppy/swim3.cpp
     src/devices/floppy/twiggy_drive.cpp
     # devices/scsi
     src/devices/scsi/ncr5380.cpp
@@ -117,6 +133,7 @@ add_library(happymac-core STATIC
     src/devices/network/sonic.cpp
     # devices/serial
     src/devices/serial/scc.cpp
+    src/devices/serial/nub_host.cpp
     # media
     src/media/cd_disc.cpp
     src/media/disk_image.cpp

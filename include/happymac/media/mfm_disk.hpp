@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "happymac/media/macbinary.hpp"
+
 namespace happymac {
 
 // one byte as the ism delivers it, and whether a mark
@@ -181,6 +183,8 @@ private:
     std::string name_;
     std::string path_;
     std::vector<uint8_t> image_;
+    // a macbinary wrapper around the file, kept for write-back
+    std::optional<macbinary::Wrapper> macBinary_;
     // disk copy 4.2 header fields, written back unchanged
     bool diskCopy_ = false;
     std::string containerName_;

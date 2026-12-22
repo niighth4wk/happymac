@@ -3,6 +3,8 @@
 
 #include "happymac/devices/adb/egret.hpp"
 
+#include <algorithm>
+
 namespace happymac {
 
 Egret::Egret(std::vector<uint8_t> rom) : rom_(std::move(rom)) {
@@ -10,6 +12,7 @@ Egret::Egret(std::vector<uint8_t> rom) : rom_(std::move(rom)) {
 }
 
 void Egret::reset() {
+    settle();
     // reset clears the ddrs and irq latch (K3 7.3.2)
     ddr_.fill(0);
     irqLatched_ = false;
@@ -28,9 +31,12 @@ uint8_t Egret::read(uint16_t a) {
     if (a >= kRamLowBase && a < kRamTop) return ram_[a - kRamLowBase];
     switch (a) {
     case 0x00: case 0x01: case 0x02: {
+        if (replaying_) return reads_[replayAt_++];
         // input pins read the pin; outputs the latch (K3 7.3.1)
         const uint8_t pins = pins_.portLevel ? pins_.portLevel(a) : 0xFF;
-        return static_cast<uint8_t>((latch_[a] & ddr_[a]) | (pins & ~ddr_[a]));
+        const uint8_t v = static_cast<uint8_t>((latch_[a] & ddr_[a]) | (pins & ~ddr_[a]));
+        if (recording_) reads_.push_back(v);
+        return v;
     }
     case 0x03: return port3_;
     case 0x04: case 0x05: case 0x06: return ddr_[a - 4];
@@ -81,6 +87,13 @@ void Egret::drive(unsigned p) {
         heldDrives_ = static_cast<uint8_t>(heldDrives_ | (1u << p));
         return;
     }
+    // its events are quiet: a drive that changes is what the board can see
+    const uint32_t now = uint32_t(ddr_[p]) << 8 | latch_[p];
+    if (now != driven_[p]) {
+        const uint32_t mask = uint32_t(unseen_[p]) << 8 | unseen_[p];
+        if (((now ^ driven_[p]) & ~mask) && scheduler_) scheduler_->noteSeen();
+        driven_[p] = now;
+    }
     if (pins_.portDriven) pins_.portDriven(p, ddr_[p], latch_[p]);
 }
 
@@ -93,6 +106,7 @@ void Egret::flushDrives() {
 
 void Egret::runOn(Scheduler& scheduler, Tick ticksPerFastCycle) {
     if (scheduler_) {
+        settle();
         scheduler_->cancel(next_);
         scheduler_->cancel(flush_);
     }
@@ -104,6 +118,15 @@ void Egret::runOn(Scheduler& scheduler, Tick ticksPerFastCycle) {
 }
 
 void Egret::beginInstruction() {
+    // time has reached every instruction run ahead of it
+    if (ahead_) {
+        ahead_ = false;
+        if (aheadCount_ == aheadLimit_) aheadLimit_ = std::min(aheadLimit_ * 2, kAheadMost);
+    }
+    if (mayRunAhead() && !writesPortNext()) {
+        runAhead(scheduler_->now());
+        return;
+    }
     // the clock at the instruction's start times it all
     const uint64_t unit = fastClock() ? 1u : kSlowCycle;
     const M68hc05::AccessCycles at = cpu_.upcomingAccesses();
@@ -113,12 +136,13 @@ void Egret::beginInstruction() {
         carryOut(unit, 0, writeAt);
         return;
     }
-    next_ = scheduler_->scheduleAfter(
+    next_ = scheduler_->scheduleQuietAfter(
         ticksPerFastCycle_ * unit * readAt,
         [this, unit, readAt, writeAt] { carryOut(unit, readAt, writeAt); }, "Egret");
 }
 
-void Egret::carryOut(uint64_t unit, unsigned readAt, unsigned writeAt) {
+// one instruction, interrupt or waiting cycle, with the timer and tick it moves
+uint64_t Egret::stepOnce(uint64_t unit) {
     holdDrives_ = true;
     const unsigned cycles = cpu_.step();
     holdDrives_ = false;
@@ -129,19 +153,139 @@ void Egret::carryOut(uint64_t unit, unsigned readAt, unsigned writeAt) {
         secondPhase_ -= kFastHz;
         tick_ = static_cast<uint8_t>(tick_ | kTickFlag);
     }
+    return spent;
+}
+
+void Egret::carryOut(uint64_t unit, unsigned readAt, unsigned writeAt) {
+    const uint64_t spent = stepOnce(unit);
+    bool flushing = false;
     if (heldDrives_) {
-        if (writeAt > readAt)
-            flush_ = scheduler_->scheduleAfter(ticksPerFastCycle_ * unit * (writeAt - readAt),
+        if (writeAt > readAt) {
+            flush_ = scheduler_->scheduleQuietAfter(ticksPerFastCycle_ * unit * (writeAt - readAt),
                                                [this] { flushDrives(); }, "Egret write");
-        else
+            flushing = true;
+        } else {
             flushDrives();
+        }
     }
     const uint64_t rest = spent > unit * readAt ? spent - unit * readAt : 1;
-    next_ = scheduler_->scheduleAfter(ticksPerFastCycle_ * rest,
+    // the instructions after a write still to land read the pins it drives: they wait for it
+    if (!flushing && mayRunAhead()) {
+        runAhead(scheduler_->now() + ticksPerFastCycle_ * rest);
+        return;
+    }
+    next_ = scheduler_->scheduleQuietAfter(ticksPerFastCycle_ * rest,
                                       [this] { beginInstruction(); }, "Egret");
 }
 
+// --- running ahead ---
+
+void Egret::setRunAhead(bool on) {
+    if (!on) settle();
+    runAheadOn_ = on;
+}
+
+bool Egret::mayRunAhead() const {
+    // never past an instrument, nor an irq pin something else drives
+    return runAheadOn_ && scheduler_ && !ramHook_ && !cpu_.hooked() && !pins_.irqLevel;
+}
+
+bool Egret::writesPortNext() {
+    const int a = cpu_.nextOperandWrite();
+    if (a < 0) return false;
+    const unsigned m = unsigned(a) & 0x1FFF;
+    return m <= 6 && m != 3;   // ports A-C and their directions
+}
+
+void Egret::save(Saved& s) const {
+    s.cpu = cpu_.state();
+    s.ram = ram_;
+    s.port3 = port3_;
+    s.clock = clock_;
+    s.timer = timer_;
+    s.tick = tick_;
+    s.timerCycles = timerCycles_;
+    s.secondPhase = secondPhase_;
+    s.irqLatched = irqLatched_;
+    s.irqLevel = irqLevel_;
+}
+
+void Egret::load(const Saved& s) {
+    cpu_.setState(s.cpu);
+    ram_ = s.ram;
+    port3_ = s.port3;
+    clock_ = s.clock;
+    timer_ = s.timer;
+    tick_ = s.tick;
+    timerCycles_ = s.timerCycles;
+    secondPhase_ = s.secondPhase;
+    irqLatched_ = s.irqLatched;
+    irqLevel_ = s.irqLevel;
+}
+
+// run from an instruction starting at begin up to the next one that writes a
+// port, which gets its own event at its start, as every instruction had
+void Egret::runAhead(Tick begin) {
+    save(saved_);
+    savedBegin_ = begin;
+    reads_.clear();
+    aheadCount_ = 0;
+    recording_ = true;
+    Tick b = begin;
+    while (aheadCount_ < aheadLimit_ && !writesPortNext()) {
+        const uint64_t unit = fastClock() ? 1u : kSlowCycle;
+        const M68hc05::AccessCycles at = cpu_.upcomingAccesses();
+        const unsigned readAt = at.read ? at.read - 1 : 0;
+        const Tick r = b + ticksPerFastCycle_ * unit * readAt;
+        const uint64_t spent = stepOnce(unit);
+        const uint64_t rest = spent > unit * readAt ? spent - unit * readAt : 1;
+        b = r + ticksPerFastCycle_ * rest;
+        ++aheadCount_;
+    }
+    recording_ = false;
+    ahead_ = aheadCount_ > 0;
+    aheadInstructions_ += aheadCount_;
+    next_ = scheduler_->scheduleQuiet(b, [this] { beginInstruction(); }, "Egret");
+}
+
+// back to the board's time: the run's start again, and its instructions up
+// to now run once more with the pins they read then. an instruction whose
+// read falls on this very tick ran before what changes now, as an event due
+// now runs before the processor's access
+void Egret::settle() {
+    if (!ahead_) return;
+    ahead_ = false;
+    ++aheadSettles_;
+    aheadLimit_ = std::max(aheadLimit_ / 2, kAheadLeast);
+    const Tick t = scheduler_->now();
+    scheduler_->cancel(next_);
+    load(saved_);
+    replaying_ = true;
+    replayAt_ = 0;
+    Tick b = savedBegin_;
+    for (unsigned i = 0;; ++i) {
+        const uint64_t unit = fastClock() ? 1u : kSlowCycle;
+        const M68hc05::AccessCycles at = cpu_.upcomingAccesses();
+        const unsigned readAt = at.read ? at.read - 1 : 0;
+        const unsigned writeAt = at.write ? at.write - 1 : 0;
+        const Tick r = b + ticksPerFastCycle_ * unit * readAt;
+        if (i == aheadCount_ || r > t) {
+            replaying_ = false;
+            if (b > t)
+                next_ = scheduler_->scheduleQuiet(b, [this] { beginInstruction(); }, "Egret");
+            else
+                next_ = scheduler_->scheduleQuiet(
+                    r, [this, unit, readAt, writeAt] { carryOut(unit, readAt, writeAt); }, "Egret");
+            return;
+        }
+        const uint64_t spent = stepOnce(unit);
+        const uint64_t rest = spent > unit * readAt ? spent - unit * readAt : 1;
+        b = r + ticksPerFastCycle_ * rest;
+    }
+}
+
 void Egret::irqChanged() {
+    settle();
     // irq is negative-edge sensitive; an edge latches
     const bool level = irqPinHigh();
     if (irqLevel_ && !level) irqLatched_ = true;

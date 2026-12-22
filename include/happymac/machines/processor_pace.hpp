@@ -27,9 +27,36 @@ public:
     }
 
     Tick ticksPerCycle() const { return tick_; }
+    Tick ioWindow() const { return ioWindow_; }
     unsigned multiplier() const { return multiplier_; }
+    // switched while the machine runs; the carried fraction, under a tick, goes
+    void setMultiplier(unsigned multiplier) {
+        multiplier_ = multiplier ? multiplier : 1;
+        carry_ = 0;
+    }
     // instructions charged in full because they were near i/o
     unsigned long long nearIo() const { return nearIo_; }
+    // cycles charged at the fraction, so far
+    unsigned long long farCycles() const { return farCycles_; }
+
+    // --- an idle loop's passes repeated without running them ---
+    // the time `cycles` more charged at the fraction would take, the carry as it is now
+    Tick farTicks(Tick cycles) const { return (cycles * tick_ + carry_) / multiplier_; }
+    // the most cycles at the fraction that fit in `span` ticks, in whole multiples of `unit`
+    Tick farUnitsWithin(Tick span, Tick unit) const {
+        const Tick limit = (span + 1) * multiplier_;  // the sum must stay below it
+        if (unit == 0 || limit <= carry_) return 0;
+        return (limit - carry_ - 1) / (unit * tick_);
+    }
+    // those cycles charged as running them would charge them; their time
+    Tick chargeFar(Tick cycles) {
+        const Tick whole = cycles * tick_ + carry_;
+        carry_ = whole % multiplier_;
+        farCycles_ += static_cast<unsigned long long>(cycles);
+        return whole / multiplier_;
+    }
+    // instructions charged in full near i/o, counted as running them would
+    void countNearIo(unsigned long long instructions) { nearIo_ += instructions; }
 
 private:
     [[gnu::noinline]] Tick chargeFaster(unsigned cycles, Tick now, Tick lastIo) {
@@ -39,6 +66,7 @@ private:
             return full;
         }
         const Tick whole = full + carry_;
+        farCycles_ += cycles;
         // the same quotient in 64 bits when it fits, far cheaper
         if (whole <= Tick(UINT64_MAX)) {
             const uint64_t w = uint64_t(whole);
@@ -54,6 +82,7 @@ private:
     Tick ioWindow_;
     Tick carry_ = 0;
     unsigned long long nearIo_ = 0;
+    unsigned long long farCycles_ = 0;
 };
 
 }  // namespace happymac

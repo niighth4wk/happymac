@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <utility>
+#include <vector>
 
 #include "happymac/machines/machine.hpp"
 #include "happymac/core/signal.hpp"
@@ -38,7 +39,8 @@ public:
 
     bool on() const { return on_; }
     // told each time it comes on or goes off
-    void observe(std::function<void(bool)> f) { observer_ = std::move(f); }
+    // each observer is told, in the order added
+    void observe(std::function<void(bool)> f) { observers_.push_back(std::move(f)); }
 
 private:
     void follow(bool want) {
@@ -47,7 +49,7 @@ private:
         machine_.scheduler().scheduleAfter(delay, [this, want, generation] {
             if (generation != generation_ || on_ == want) return;
             on_ = want;
-            if (observer_) observer_(on_);
+            for (auto& o : observers_) o(on_);
         }, "power supply");
     }
 
@@ -55,7 +57,7 @@ private:
     bool on_;
     bool switchingOff_ = false;
     uint64_t generation_ = 0;
-    std::function<void(bool)> observer_;
+    std::vector<std::function<void(bool)>> observers_;
 };
 
 }  // namespace happymac

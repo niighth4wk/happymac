@@ -8,8 +8,8 @@ get_filename_component(program_name "${PROGRAM}" NAME)
 message(STATUS "  ${program_name}")
 
 # --- the notices --------------------------------------------------------------
-file(COPY "${SOURCE_DIR}/README.md" "${SOURCE_DIR}/LIMITATIONS.md" "${SOURCE_DIR}/LICENSE"
-     DESTINATION "${OUT}")
+# a download holds the program, what it loads, the notices and the licenses
+file(COPY "${SOURCE_DIR}/LICENSE" DESTINATION "${OUT}")
 # a source checkout keeps each download's notices under notices/
 if(WIN32)
     set(platform windows)

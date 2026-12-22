@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <string_view>
 
 #include <QCheckBox>
 #include <QColor>
@@ -411,6 +412,15 @@ private:
         parityLayout->addWidget(parity_);
         v->addWidget(parityRow_);
 
+        // only where the board has a cache simm slot
+        cacheSimmRow_ = new QWidget(page);
+        auto* cacheLayout = new QVBoxLayout(cacheSimmRow_);
+        cacheLayout->setContentsMargins(0, 8, 0, 0);
+        cacheLayout->addWidget(heading("Second-level cache", cacheSimmRow_));
+        cacheSimm_ = new QCheckBox("256 KB cache SIMM fitted", cacheSimmRow_);
+        cacheLayout->addWidget(cacheSimm_);
+        v->addWidget(cacheSimmRow_);
+
         // only where the board's amu socket takes an MC68851
         pmmuRow_ = new QWidget(page);
         auto* pmmuLayout = new QVBoxLayout(pmmuRow_);
@@ -666,7 +676,7 @@ private:
                                                   : QFileInfo(e->text()).absolutePath();
         const QString path = whileMachineRuns([&] { return QFileDialog::getOpenFileName(
             this, QString("Choose a floppy disk image for the %1").arg(floppyRowName(row).toLower()),
-            start, "Floppy images (*.img *.dsk *.image *.dc42 *.moof);;All files (*)"); });
+            start, "Floppy images (*.img *.dsk *.image *.dc42 *.moof *.bin);;All files (*)"); });
         if (path.isEmpty()) return;
         rememberDirectory("floppy", path);
         e->setText(QDir::toNativeSeparators(path));
@@ -1338,7 +1348,7 @@ private:
     }
 
     static constexpr const char* kHardDiskFilter =
-        "Hard disk images (*.img *.dsk *.image *.hda *.vhd);;All files (*)";
+        "Hard disk images (*.img *.dsk *.image *.hda *.vhd *.bin);;All files (*)";
 
     void addDiskImages() {
         const QStringList paths = whileMachineRuns([&] { return QFileDialog::getOpenFileNames(
@@ -1590,7 +1600,30 @@ private:
                 row->addStretch(1);
                 v->addLayout(row);
                 QSpinBox* m = processorMultiplier_;
-                connect(box, &QCheckBox::toggled, this, [m](bool on) { m->setEnabled(on); });
+                connect(box, &QCheckBox::toggled, this, [this, m](bool on) {
+                    m->setEnabled(on);
+                    syncTranslatedBlocks();
+                });
+                // the powerpc's translated blocks: the same results, sooner
+                auto* blocksRow = new QHBoxLayout;
+                blocksRow->addSpacing(24);
+                translatedBlocks_ = new QCheckBox("Run the machine with JIT", page);
+                translatedBlocks_->setToolTip("Runs the faster processor's code as translated blocks. "
+                                              "The results are the same either way. PowerPC machines only.");
+                blocksRow->addWidget(translatedBlocks_);
+                blocksRow->addStretch(1);
+                v->addLayout(blocksRow);
+                // its warning, in red as an experimental model's note, while ticked
+                auto* warning = new QWidget(page);
+                warning->setStyleSheet("QLabel { color: #e53935; }");
+                auto* wv = new QVBoxLayout(warning);
+                wv->setContentsMargins(24, 6, 0, 0);
+                wv->addWidget(heading(QString::fromLatin1(happymac::kFasterProcessorWarningHeading), warning));
+                QLabel* text = note(QString("- %1").arg(QString::fromLatin1(happymac::kFasterProcessorWarning)), warning);
+                wv->addWidget(text);
+                v->addWidget(warning);
+                warning->setVisible(box->isChecked());
+                connect(box, &QCheckBox::toggled, warning, &QWidget::setVisible);
             }
             v->addSpacing(6);
         }
@@ -1631,6 +1664,7 @@ private:
         fpuCard_->setChecked(config_.fpuCard);
         fpuChosen_ = config_.fpuCard;
         parity_->setChecked(config_.parity);
+        cacheSimm_->setChecked(config_.cacheSimm);
         pmmu_->setChecked(config_.pagedMmu);
         lc040_->setChecked(config_.lc040);
         ethernetFitted_->setChecked(config_.ethernetFitted);
@@ -1670,11 +1704,20 @@ private:
         overrideMb_->setEnabled(config_.memoryOverride);
         processorMultiplier_->setValue(int(config_.processorMultiplier));
         processorMultiplier_->setEnabled(config_.fasterProcessor);
+        translatedBlocks_->setChecked(config_.translatedBlocks);
+        syncTranslatedBlocks();
         displayWidth_->setValue(int(config_.displayCardWidth));
         displayHeight_->setValue(int(config_.displayCardHeight));
         displayExternal_->setChecked(config_.displayCardExternal);
         romChanged();
         showDisplayCard();
+    }
+
+    // translated blocks: only a powerpc machine's faster processor has them
+    void syncTranslatedBlocks() {
+        if (!translatedBlocks_) return;
+        const bool powerPc = std::string_view(selectedProfile().processor).starts_with("PowerPC");
+        translatedBlocks_->setEnabled(powerPc && featureOn(&happymac::Experimental::fasterProcessor));
     }
 
     // a card in the iisi's slot $9 comes on the nubus adapter, which
@@ -1722,7 +1765,7 @@ private:
     }
     const MachineProfile& selectedProfile() const {
         const MachineProfile* p = happymac::profileForId(selectedModel().toStdString());
-        return p ? *p : happymac::profileFor(MachineKind::MacintoshPlus);
+        return p ? *p : *happymac::profileForId(MachineConfig::kDefaultModel);
     }
     bool featureOn(bool happymac::Experimental::*flag) const {
         for (const auto& [box, f] : featureBoxes_)
@@ -1783,6 +1826,7 @@ private:
     void modelChanged() {
         showModelName();
         const MachineProfile& p = selectedProfile();
+        syncTranslatedBlocks();
         // only a machine that switches itself off can be followed out
         closeOnShutDown_->setEnabled(p.softPowerOff);
         closeOnShutDownNote_->setText("This machine cannot switch itself off.");
@@ -1818,6 +1862,7 @@ private:
         }
         fpuRow_->setVisible(p.fpuCardOption || p.lc040Option);
         parityRow_->setVisible(p.parityOption);
+        cacheSimmRow_->setVisible(p.cacheSimmOption);
         pmmuRow_->setVisible(p.pagedMmuOption);
         fpuCard_->setVisible(p.fpuCardOption);
         lc040_->setVisible(p.lc040Option);
@@ -1955,8 +2000,8 @@ private:
 
     void showRam() {
         const MachineProfile& p = selectedProfile();
-        const bool overridden = featureOn(&happymac::Experimental::memoryOverride);
         const size_t bytes = p.ramSizes[ramSlider_->value()];
+        const bool overridden = featureOn(&happymac::Experimental::memoryOverride);
         ramSlider_->setEnabled(!overridden && p.ramSizeCount > 1);
         if (overridden) {
             ramValue_->setText(QString("%1 MB").arg(overrideMb_->value()));
@@ -2148,6 +2193,7 @@ private:
         config_.fpuCard = p.fpuCardOption &&
                           (fpuCard_->isEnabled() ? fpuCard_->isChecked() : fpuChosen_);
         config_.parity = p.parityOption && parity_->isChecked();
+        config_.cacheSimm = p.cacheSimmOption && cacheSimm_->isChecked();
         config_.pagedMmu = p.pagedMmuOption && pmmu_->isChecked();
         config_.lc040 = p.lc040Option && lc040_->isChecked();
         config_.ethernetFitted = !p.optionalEthernet || ethernetFitted_->isChecked();
@@ -2222,6 +2268,7 @@ private:
         config_.displayCardExternal = displayExternal_->isChecked();
         config_.fasterProcessor = featureOn(&happymac::Experimental::fasterProcessor);
         config_.processorMultiplier = unsigned(processorMultiplier_->value());
+        config_.translatedBlocks = translatedBlocks_->isChecked();
         if (confirm_ && !confirm_(config_)) return;
         accept();
     }
@@ -2263,6 +2310,8 @@ private:
     bool fpuChosen_ = false;  // the owner's fpu choice while an adapter overrides it
     QWidget* parityRow_ = nullptr;
     QCheckBox* parity_ = nullptr;
+    QWidget* cacheSimmRow_ = nullptr;
+    QCheckBox* cacheSimm_ = nullptr;
     QWidget* pmmuRow_ = nullptr;
     QCheckBox* pmmu_ = nullptr;
     QCheckBox* lc040_ = nullptr;
@@ -2330,6 +2379,7 @@ private:
     QLabel* closeOnShutDownNote_ = nullptr;
     QSpinBox* overrideMb_ = nullptr;
     QSpinBox* processorMultiplier_ = nullptr;
+    QCheckBox* translatedBlocks_ = nullptr;
     QSpinBox* displayWidth_ = nullptr;
     QSpinBox* displayHeight_ = nullptr;
     QComboBox* displaySlot_ = nullptr;

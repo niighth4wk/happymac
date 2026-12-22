@@ -234,6 +234,36 @@ bool FloppyDrive::indexLevel() const {
     return cell_ % surface.slotCount < width;
 }
 
+Tick FloppyDrive::untilSenseMayChange(unsigned registerAddress, Hertz masterRate) const {
+    if (!connected_ || twiggy_) return 0;
+    const Tick perRevolution = ticksPerRevolution(masterRate);
+    const Tick at = perRevolution ? revolutionTick_ % perRevolution : 0;
+    // the next boundary of a revolution cut into n equal shares
+    const auto nextShare = [&](uint64_t n) -> Tick {
+        const uint64_t k = uint64_t(at) * n / perRevolution;
+        const Tick next = Tick(((k + 1) * perRevolution + n - 1) / n);
+        return next > at ? next - at : 1;
+    };
+    switch (registerAddress) {
+        case kStep:
+            return (!doubleSided_ && stepping_) ? stepRemaining_ : 0;
+        case kReady:
+            return (doubleSided_ && diskInserted_ && motorRunning_) ? readyRemaining_ : 0;
+        case kTach:
+            if (!spinning() || perRevolution == 0) return 0;
+            return nextShare(uint64_t(kTachPulsesPerRevolution) * 2);
+        case kRdData0:
+        case kRdData1: {
+            if (!superDrive_ || !mfm_ || !spinning() || perRevolution == 0) return 0;
+            // the index pulse: high from the revolution's start for its width
+            const Tick width = Tick(uint64_t(masterRate) / 1000000u * kIndexPulseMicroseconds);
+            return at < width ? width - at : perRevolution - at;
+        }
+        default:
+            return 0;
+    }
+}
+
 // --- strobed registers ---
 
 void FloppyDrive::strobe(unsigned writeRegister, bool value, Tick heldFor,
@@ -305,6 +335,7 @@ void FloppyDrive::strobe(unsigned writeRegister, bool value, Tick heldFor,
             motorRunning_ = false;
             switched_ = true;
             if (ejectObserver_) ejectObserver_();
+            if (mediumObserver_) mediumObserver_();
             break;
 
         case kWriteClearSwitched:
@@ -352,6 +383,7 @@ void FloppyDrive::advanceTo(Tick now, Hertz masterRate) {
             motorRunning_ = false;
             switched_ = true;
             if (ejectObserver_) ejectObserver_();
+            if (mediumObserver_) mediumObserver_();
         }
         return;
     }

@@ -152,6 +152,8 @@ public:
     FloppyDrive& internalDrive() { return internalDrive_; }
     NewAge& newAge() { return newAge_; }
     Egret& egret() { return cuda_; }
+    // cuda runs ahead between its port writes (exact); off to compare against
+    void setMicrocontrollerRunAhead(bool on) { cuda_.setRunAhead(on); }
     AdbWire& adbWire() { return adbWire_; }
     AdbMouse& adbMouse() { return adbMouse_; }
     AdbKeyboard& adbKeyboard() { return adbKeyboard_; }
@@ -527,7 +529,18 @@ private:
         pfwLine_.driveTristate(pfwDriver_, true, false);
         // the pull-up is on main +5 V: SHUTDOWN_ENABLE high only with the supply on
         pfwLine_.setIdleLevel(supply_.on());
-        supply_.observe([this](bool on) { pfwLine_.setIdleLevel(on); });
+        supply_.observe([this](bool on) {
+            cuda_.inputChanged();  // its power sense pin
+            pfwLine_.setIdleLevel(on);
+        });
+        // a pin cuda read changing first rewinds its run-ahead
+        for (Signal* line : {&adbLine_, &pfwLine_, &keyboardPowerLine_, &byteAckLine_, &tipLine_,
+                             &shiftClockLine_, &shiftDataLine_, &iicDataLine_, &iicClockLine_, &resetLine_})
+            line->observe([this](bool) { cuda_.inputChanged(); });
+        cuda_.setRunAhead(true);
+        // the adb wire is the chip's alone: its traffic is quiet
+        cuda_.setUnseenBits(0, uint8_t(1u << kCudaAdbIn | 1u << kCudaAdbOut));
+        adbWire_.setQuiet(true);
         supply_.attachPowerFailWarning(pfwLine_);
         adbWire_.addDevice(adbKeyboard_);
         adbWire_.addDevice(adbMouse_);

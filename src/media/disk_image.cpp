@@ -4,6 +4,7 @@
 #include "happymac/media/disk_image.hpp"
 
 #include "happymac/core/file_io.hpp"
+#include "happymac/media/macbinary.hpp"
 
 #include <cstdio>
 #include <algorithm>
@@ -409,8 +410,29 @@ std::optional<DiskImage> DiskImage::load(const std::string& path,
         fail(why, "the file could not be read to the end");
         return std::nullopt;
     }
+    // a macbinary file: the disk is its data fork, and is saved back inside it
+    macbinary::unwrap(file);
     return parse(std::move(file), why, path);
 }
+
+namespace {
+
+// the macbinary wrapper of the file at path, if it has one; read whole only then
+std::optional<macbinary::Wrapper> wrapperOf(const std::string& path) {
+    FILE* f = openFile(path, "rb");
+    if (!f) return std::nullopt;
+    uint8_t head[macbinary::kHeaderSize] = {};
+    const size_t got = std::fread(head, 1, sizeof head, f);
+    std::fclose(f);
+    if (got != sizeof head || head[macbinary::kZeroA] != 0 || head[macbinary::kZeroB] != 0 ||
+        head[macbinary::kZeroC] != 0 || head[macbinary::kNameLength] < 1 || head[macbinary::kNameLength] > 63)
+        return std::nullopt;
+    auto bytes = readFileBytes(path);
+    if (!bytes) return std::nullopt;
+    return macbinary::unwrap(*bytes);
+}
+
+}  // namespace
 
 std::optional<DiskImage> DiskImage::parse(std::vector<uint8_t> file, std::string* why,
                                           const std::string& path) {
@@ -524,6 +546,8 @@ bool DiskImage::save(const std::string& path, Format format,
         auto bytes = serializeDifferencing(blocks_, path, why);
         return bytes && writeAll(path, *bytes, why);
     }
+    // a file that loaded from inside a macbinary wrapper keeps it
+    if (const auto wrapper = wrapperOf(path)) return writeAll(path, macbinary::wrap(*wrapper, serialize(format)), why);
     return writeAll(path, serialize(format), why);
 }
 

@@ -68,23 +68,37 @@ public:
     // an address translator between processor and decoder (the ii's amu)
     void setAddressTranslator(std::function<Address(Address)> translate) {
         translate_ = std::move(translate);
+        decoder_.touch();
     }
     // whether anything is translating addresses now
     bool translating() const { return static_cast<bool>(translate_); }
 
     // the wait states the board's general logic inserts (GMFH ch. 3)
     using WaitStates = std::function<unsigned(const BusCycle&)>;
-    void setWaitStates(WaitStates waits) { waitStates_ = std::move(waits); }
+    void setWaitStates(WaitStates waits) {
+        waitStates_ = std::move(waits);
+        decoder_.touch();
+    }
 
     // wait states where they fall: before the device sees the cycle
     // the total is unchanged; off by default
-    void setWaitStatesWhereTheyFall(bool on) { waitsWhereTheyFall_ = on; }
+    void setWaitStatesWhereTheyFall(bool on) {
+        waitsWhereTheyFall_ = on;
+        decoder_.touch();
+    }
     // set around each step, so instruments move no time
     void setProcessorActive(bool on) { processorActive_ = on; }
+
+    // plain ram and rom answered by the decoder itself: the same result, faster
+    void setDirectMemory(bool on) { directMemory_ = on; }
 
     // when the cpu last finished an i/o cycle; for the faster processor
     static constexpr Tick kNever = ~Tick(0);
     Tick lastIoAccess() const { return lastIoAccess_; }
+    // an idle loop's repeated passes move it as running them would
+    void moveLastIoAccess(Tick by) {
+        if (lastIoAccess_ != kNever) lastIoAccess_ += by;
+    }
     // bus cycles that may have changed something: writes, i/o, faults,
     // stalls, a new map; for telling whether the processor made any
     unsigned long long busEffects() const { return effects_; }
@@ -98,7 +112,9 @@ public:
 
     void setAccessObserver(AccessObserver observer) {
         accessObserver_ = std::move(observer);
+        decoder_.touch();
     }
+    bool observed() const { return static_cast<bool>(accessObserver_); }
 
     // which decode rule claimed an address, or nullptr
     const DecodeRule* ruleFor(Address a) const {
@@ -116,7 +132,7 @@ public:
         for (const auto& r : decoder_.rules()) {
             if (!r.matches(d, decoder_.mode()) || r.acknowledgeOnly) continue;
             if (r.io || r.device == nullptr || !r.device->inspectable() ||
-                (r.portBytes != 0 && size > r.portBytes))
+                (r.portBytes != 0 && size > r.portBytes) || !r.device->holdsMemory(r.deviceAddress(d), size))
                 return false;
             BusCycle c;
             c.address = d;
@@ -138,7 +154,7 @@ public:
         for (const auto& r : decoder_.rules()) {
             if (!r.matches(d, decoder_.mode()) || r.acknowledgeOnly) continue;
             if (r.io || r.device == nullptr || !r.device->inspectable() ||
-                (r.portBytes != 0 && size > r.portBytes))
+                (r.portBytes != 0 && size > r.portBytes) || !r.device->holdsMemory(r.deviceAddress(d), size))
                 return false;
             BusCycle c;
             c.address = d;
@@ -167,7 +183,7 @@ public:
         cycle.steady = false;
 
         for (;;) {
-            decoder_.present(cycle);
+            if (!directMemory_ || !decoder_.presentDirect(cycle)) decoder_.present(cycle);
             if (cycle.finished()) {
                 if (processorActive_ && decoder_.lastAccessIo()) lastIoAccess_ = scheduler_.now();
                 if (waitStates_ && !waited) pendingWaitStates_ += waitStates_(cycle);
@@ -249,6 +265,7 @@ private:
     unsigned pendingWaitStates_ = 0;
     bool waitsWhereTheyFall_ = false;
     bool processorActive_ = false;
+    bool directMemory_ = false;
     Tick lastIoAccess_ = kNever;
     unsigned long long effects_ = 0;
     ResetOutput resetOutput_;

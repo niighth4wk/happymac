@@ -153,7 +153,7 @@ void Mc68040Mmu::repeatIdlePasses(const IdleCounters& before, uint64_t n) {
 
 // --- finding and proving a pass ---
 
-bool IdlePasses::look(M68000& cpu, Machine& m) {
+bool IdlePasses::look(M68000& cpu, Machine& m, const ProcessorPace& pace) {
     countdown_ = 1;
     machine_ = &m;
     const auto& st = cpu.state();
@@ -169,12 +169,12 @@ bool IdlePasses::look(M68000& cpu, Machine& m) {
         head_ = st.pc;
         headProved_ = false;
         tries_ = 0;
-        begin(cpu, m);
+        begin(cpu, m, pace);
         return false;
     case Phase::Seeking:
         if (st.pc == head_) {
             tries_ = 0;
-            begin(cpu, m);
+            begin(cpu, m, pace);
         } else if (++seekSteps_ > kPassLimit) {
             headProved_ = false;
             giveUp();
@@ -194,8 +194,9 @@ bool IdlePasses::look(M68000& cpu, Machine& m) {
     }
     cpu.idleImage(scratch_);
     counter_ = -1;
-    if ((scratch_ != image_ || cpu.idleCounters().counterVictims != counters_.counterVictims) &&
-        (counter_ = countdown(cpu, m)) < 0) {
+    if (((scratch_ != image_ || cpu.idleCounters().counterVictims != counters_.counterVictims) &&
+         (counter_ = countdown(cpu, m)) < 0) ||
+        !provePace(m, pace)) {
         // the first pass may settle something; the head gets a few
         if (++tries_ >= kTries) {
             headProved_ = false;
@@ -208,6 +209,7 @@ bool IdlePasses::look(M68000& cpu, Machine& m) {
         steps_ = 0;
         started_ = s.now();
         counters_ = cpu.idleCounters();
+        markPace(m, pace);
         return false;
     }
     passSteps_ = steps_;
@@ -217,7 +219,41 @@ bool IdlePasses::look(M68000& cpu, Machine& m) {
     return true;
 }
 
-void IdlePasses::begin(M68000& cpu, Machine& m) {
+void IdlePasses::markPace(const Machine& m, const ProcessorPace& pace) {
+    multiplierAt_ = pace.multiplier();
+    nearAt_ = pace.nearIo();
+    farAt_ = pace.farCycles();
+    lastIoAt_ = m.lastIoAccess();
+}
+
+bool IdlePasses::provePace(Machine& m, const ProcessorPace& pace) {
+    if (pace.multiplier() != multiplierAt_) return false;
+    passHasIo_ = m.lastIoAccess() != lastIoAt_;
+    if (multiplierAt_ == 1) {
+        charge_ = Charge::Fixed;
+        passNearIo_ = false;
+        return true;
+    }
+    const unsigned long long near = pace.nearIo() - nearAt_;
+    const bool io = m.lastIoAccess() != lastIoAt_;
+    // all in full: each pass's i/o opens the window the next one runs in, so no
+    // instruction is further from the last i/o than a pass
+    if (io && near == steps_ && m.scheduler().now() - started_ < pace.ioWindow()) {
+        charge_ = Charge::Fixed;
+        passNearIo_ = true;
+        return true;
+    }
+    // all at the fraction, and no i/o to open the window again
+    if (!io && near == 0) {
+        charge_ = Charge::Fraction;
+        passNearIo_ = false;
+        passCycles_ = Tick(pace.farCycles() - farAt_);
+        return passCycles_ != 0;
+    }
+    return false;
+}
+
+void IdlePasses::begin(M68000& cpu, Machine& m, const ProcessorPace& pace) {
     phase_ = Phase::Recording;
     countdown_ = 1;
     steps_ = 0;
@@ -228,6 +264,7 @@ void IdlePasses::begin(M68000& cpu, Machine& m) {
     cpu.idleImage(image_);
     d_ = cpu.state().d;
     pcs_.assign(1, cpu.state().pc);
+    markPace(m, pace);
 }
 
 int IdlePasses::countdown(M68000& cpu, Machine& m) {
@@ -311,23 +348,24 @@ void IdlePasses::giveUp() {
     wait_ = std::min(wait_ * 2u, kLongestWait);
 }
 
-uint64_t IdlePasses::room(const Scheduler& s, Tick until,
+uint64_t IdlePasses::room(const Scheduler& s, const ProcessorPace& pace, Tick until,
                           unsigned long long instructions) const {
     const Tick now = s.now();
     // a host poll waits for the passes' end, as if the host answered then
-    const Tick next = s.nextMachineEventTime();
+    const Tick next = s.nextMachineEventTime(&quietBound_);
     if (passTicks_ == 0 || passSteps_ == 0 || next <= now + 1u || until <= now) return 0;
     // the last pass repeated must end before the next event is due
     Tick span = next - now - 1u;
     if (until - now < span) span = until - now;
-    const Tick byTime = span / passTicks_;
+    const Tick byTime = charge_ == Charge::Fraction ? pace.farUnitsWithin(span, passCycles_)
+                                                    : span / passTicks_;
     uint64_t byBudget = instructions / passSteps_;
     // a countdown: only the passes before it runs out
     if (counter_ >= 0 && counterLeft_ < byBudget) byBudget = counterLeft_;
     return byTime < Tick(byBudget) ? uint64_t(byTime) : byBudget;
 }
 
-void IdlePasses::repeat(M68000& cpu, Scheduler& s, uint64_t n) {
+void IdlePasses::repeat(M68000& cpu, Scheduler& s, ProcessorPace& pace, uint64_t n) {
     if (n != 0) {
         cpu.repeatIdlePasses(counters_, n);
         if (counter_ >= 0) {
@@ -336,7 +374,12 @@ void IdlePasses::repeat(M68000& cpu, Scheduler& s, uint64_t n) {
                              : (d & 0xFFFF0000u) | ((d - uint32_t(n)) & 0xFFFFu);
         }
         // nothing but host polls is due before this: time only moves
-        const Tick end = s.now() + Tick(n) * passTicks_;
+        Tick spent = Tick(n) * passTicks_;
+        if (charge_ == Charge::Fraction) spent = pace.chargeFar(Tick(n) * passCycles_);
+        else if (passNearIo_) pace.countNearIo(n * passSteps_);
+        const Tick end = s.now() + spent;
+        // each pass's i/o, last at the same place in the last pass
+        if (passHasIo_) machine_->moveLastIoAccess(spent);
         s.deferHostPolls(end);
         s.runUntil(end);
         repeated_ += n * passSteps_;
@@ -344,7 +387,7 @@ void IdlePasses::repeat(M68000& cpu, Scheduler& s, uint64_t n) {
     if (n * passSteps_ >= kWorthwhile) {
         fruitless_ = 0;
         wait_ = kFirstWait;
-    } else if (++fruitless_ >= kFruitless) {
+    } else if (!quietBound_ && ++fruitless_ >= kFruitless) {
         // events come too often for a pass to fit between them: look less
         fruitless_ = 0;
         headProved_ = false;
@@ -362,6 +405,7 @@ void IdlePasses::repeat(M68000& cpu, Scheduler& s, uint64_t n) {
     bus_ = machine_->busEffects();
     events_ = s.eventsRun();
     counters_ = cpu.idleCounters();
+    markPace(*machine_, pace);
 }
 
 }  // namespace happymac

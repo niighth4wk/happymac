@@ -99,6 +99,16 @@ enum class MachineKind {
     MacintoshPowerBook190cs,
     // the performa 600: the iivx's board without its cache
     MacintoshPerforma600,
+    // the power macintosh 6100: a powerpc 601 (DN ch. 1)
+    PowerMacintosh6100,
+    // the 7100 and 8100: the 6100's board family with nubus on the board (DN ch. 1)
+    PowerMacintosh7100,
+    PowerMacintosh8100,
+    // the enhanced models: faster, the 8100s with bart 21 and the new rom (enhanced models DN)
+    PowerMacintosh6100_66,
+    PowerMacintosh7100_80,
+    PowerMacintosh8100_100,
+    PowerMacintosh8100_110,
 };
 
 // what a machine has, so a feature can be refused, not ignored
@@ -206,6 +216,10 @@ struct MachineProfile {
     bool parityOption = false;
     // an MC68851 pmmu may replace the amu (the ii board, GMFH ch. 3)
     bool pagedMmuOption = false;
+    // the optional l2 cache simm (power macintosh DN ch. 4)
+    bool cacheSimmOption = false;
+    // ...shipped fitted: a new machine starts with it (8100 DN ch. 1; enhanced models DN)
+    bool cacheSimmStandard = false;
 
     bool supportsRamSize(size_t bytes) const {
         for (unsigned i = 0; i < ramSizeCount; ++i)
@@ -396,6 +410,8 @@ inline constexpr unsigned kNuBusSlotsAToE[] = {0xA, 0xB, 0xC, 0xD, 0xE};
 inline constexpr unsigned kNuBusSlotsAB[] = {0xA, 0xB};
 // the quadra 700's $D-$E (DN ch. 2); the 900/950's $A-$E
 inline constexpr unsigned kNuBusSlotsDE[] = {0xD, 0xE};
+// the power macintosh 7100's and 8100's $B-$D (ROM source NuBusInfoCFusion)
+inline constexpr unsigned kNuBusSlotsBToD[] = {0xB, 0xC, 0xD};
 // the centris 610's one slot, $E (DN ch. 2)
 inline constexpr unsigned kNuBusSlotsE[] = {0xE};
 // the iisi's one, through its nubus adapter card
@@ -468,6 +484,12 @@ inline constexpr const Monitor* kValkyrieMonitors[] = {
 // 1 MB display memory, not expandable (LC 630 DN ch. 2)
 inline constexpr size_t kValkyrieVideoRamSizes[] = {1024u * 1024};
 
+// the 6100's built-in video (DN table 3-8; the audiovision 14 is a 13-inch rgb)
+inline constexpr const Monitor* kPowerMac6100Monitors[] = {
+    &kMonitor13InchRgb, &kMonitor12InchRgb, &kMonitorPortrait, &kMonitor16InchRgb,
+    &kMonitorVga,
+};
+
 // the pb 160/180's monitors (DN table 1-8); none attached first
 inline constexpr const Monitor* kPowerBook160Monitors[] = {
     &kMonitorNone, &kMonitor12InchRgb, &kMonitor13InchRgb, &kMonitorPortrait,
@@ -538,6 +560,22 @@ inline constexpr size_t kQuadra840avRamSizes[] = {
 };
 // 1 or 2 MB vram on the 840av; 1 MB on the 660av (DN ch. 2)
 inline constexpr size_t kQuadra840avVideoRamSizes[] = {1024u * 1024, 2048u * 1024};
+
+// 8 MB soldered plus a pair of 2, 4, 8, 16 or 32 MB simms: to 72 MB (DN ch. 4, table 1-2)
+inline constexpr size_t kPowerMac6100RamSizes[] = {
+    8u * 1024 * 1024,  12u * 1024 * 1024, 16u * 1024 * 1024,
+    24u * 1024 * 1024, 40u * 1024 * 1024, 72u * 1024 * 1024,
+};
+// the 7100: one pair as the 6100, or two pairs of 32 MB simms: to 136 MB (DN table 1-2)
+inline constexpr size_t kPowerMac7100RamSizes[] = {
+    8u * 1024 * 1024,  12u * 1024 * 1024, 16u * 1024 * 1024,  24u * 1024 * 1024,
+    40u * 1024 * 1024, 72u * 1024 * 1024, 136u * 1024 * 1024,
+};
+// the 8100: three or four pairs of 32 MB simms beside those: to 264 MB (DN table 1-2)
+inline constexpr size_t kPowerMac8100RamSizes[] = {
+    8u * 1024 * 1024,  12u * 1024 * 1024,  16u * 1024 * 1024,  24u * 1024 * 1024, 40u * 1024 * 1024,
+    72u * 1024 * 1024, 136u * 1024 * 1024, 200u * 1024 * 1024, 264u * 1024 * 1024,
+};
 
 inline constexpr MachineProfile kMachineProfiles[] = {
     {
@@ -2948,6 +2986,353 @@ inline constexpr MachineProfile kMachineProfiles[] = {
         /*commSlotEthernet*/ false,
         /*expansionBay*/ true,
         /*videoCardOption*/ true,
+    },
+    {
+        // the power macintosh 6100: a powerpc 601 at 60 MHz, cuda, the amic (DN ch. 1-2)
+        MachineKind::PowerMacintosh6100, "pm6100", "Power Macintosh 6100", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac6100RamSizes, 6, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,  // a space for one cd-rom drive (DN table 3-4)
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,  // awacs input b, the sound input jack (DN ch. 3)
+        /*softPowerOff*/ false,  // hasHardPowerOff: Shut Down asks for the switch (measured)
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ false,
+        /*twiggyDrive*/ false,
+        kNuBusSlotsE, 1,  // through the nubus adapter card in the pds slot (DN ch. 4)
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,  // MACE in curio
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+    },
+    {
+        // the power macintosh 7100: the 6100's chips, a 601 at 66 MHz, two simm
+        // pairs and three nubus slots on the board (DN ch. 1-2)
+        MachineKind::PowerMacintosh7100, "pm7100", "Power Macintosh 7100", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac7100RamSizes, 7, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,
+        /*softPowerOff*/ true,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ false,
+        /*twiggyDrive*/ false,
+        kNuBusSlotsBToD, 3,
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+    },
+    {
+        // the power macintosh 8100: a 601 at 80 MHz, four simm pairs, a fast
+        // internal scsi bus beside curio's external one (DN ch. 1-2)
+        MachineKind::PowerMacintosh8100, "pm8100", "Power Macintosh 8100", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac8100RamSizes, 9, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,
+        /*softPowerOff*/ true,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ true,  // curio's; the 53CF96's is the internal
+        /*twiggyDrive*/ false,
+        kNuBusSlotsBToD, 3,
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,  // standard on the 8100 (DN ch. 1), still a socket
+        /*cacheSimmStandard*/ true,
+    },
+    {
+        // the 6100/66: the 6100 at 66/33 MHz, the first rom, 256 KB of l2 cache
+        // standard (enhanced models DN ch. 1)
+        MachineKind::PowerMacintosh6100_66, "pm6100-66", "Power Macintosh 6100/66", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac6100RamSizes, 6, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,  // a space for one cd-rom drive (DN table 3-4)
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,  // awacs input b, the sound input jack (DN ch. 3)
+        /*softPowerOff*/ false,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ false,
+        /*twiggyDrive*/ false,
+        kNuBusSlotsE, 1,  // through the nubus adapter card in the pds slot (DN ch. 4)
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,  // MACE in curio
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+        /*cacheSimmStandard*/ true,
+    },
+    {
+        // the 7100/80: the 7100 at 80/40 MHz, the new rom, 256 KB of l2 cache
+        // standard (enhanced models DN ch. 1)
+        MachineKind::PowerMacintosh7100_80, "pm7100-80", "Power Macintosh 7100/80", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac7100RamSizes, 7, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,
+        /*softPowerOff*/ true,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ false,
+        /*twiggyDrive*/ false,
+        kNuBusSlotsBToD, 3,
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+        /*cacheSimmStandard*/ true,
+    },
+    {
+        // the 8100/100: the 8100 at 100 MHz on a 33.3333 MHz bus, the new rom,
+        // bart 21, 256 KB of l2 cache standard (enhanced models DN ch. 1)
+        MachineKind::PowerMacintosh8100_100, "pm8100-100", "Power Macintosh 8100/100", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac8100RamSizes, 9, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,
+        /*softPowerOff*/ true,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ true,  // curio's; the 53CF96's is the internal
+        /*twiggyDrive*/ false,
+        kNuBusSlotsBToD, 3,
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+        /*cacheSimmStandard*/ true,
+    },
+    {
+        // the 8100/110: the 8100 at 110 MHz on a 36.6667 MHz bus, the new rom,
+        // bart 21, the new 256 KB cache simm standard (enhanced models DN ch. 2)
+        MachineKind::PowerMacintosh8100_110, "pm8100-110", "Power Macintosh 8100/110", "PowerPC 601",
+        /*romSize*/ 4096u * 1024,
+        kPowerMac8100RamSizes, 9, 8192u * 1024,
+        /*hasClassicKeyboard*/ false,
+        /*hasQuadratureMouse*/ false,
+        /*hasAdb*/ true,
+        /*internalFloppyDrives*/ 1,
+        /*hasExternalFloppyPort*/ false,
+        /*doubleSidedFloppy*/ true,
+        /*hasScsi*/ true,
+        /*hasScsiPseudoDmaHoldoff*/ false,
+        /*hasCdRom*/ true,
+        /*hasSound*/ true,
+        /*hasExpansionSlot*/ true,
+        /*hasBusErrorWatchdog*/ false,
+        /*busErrorWatchdogMilliseconds*/ 0,
+        /*videoOnLogicBoard*/ true,
+        /*videoRomOnLogicBoard*/ false,
+        /*powerManagerRom*/ false,
+        /*egretRom*/ true,
+        /*fpuCardOption*/ false,
+        /*hasSoundInput*/ true,
+        /*softPowerOff*/ true,
+        nullptr, 0,
+        kPowerMac6100Monitors, 5,
+        /*brightnessSlider*/ false,
+        /*powerAdapter*/ false,
+        /*hasExternalScsiBus*/ true,  // curio's; the 53CF96's is the internal
+        /*twiggyDrive*/ false,
+        kNuBusSlotsBToD, 3,
+        /*pdsCardOption*/ false,
+        /*builtInEthernet*/ true,
+        /*scsiDiskMode*/ false,
+        /*panelDeclarationRom*/ false,
+        /*dockOption*/ false,
+        /*optionalEthernet*/ false,
+        /*lc040Option*/ false,
+        /*cdAudioThroughCodec*/ false,
+        /*internalIdeDrive*/ false,
+        /*commSlotEthernet*/ false,
+        /*expansionBay*/ false,
+        /*videoCardOption*/ false,
+        /*parityOption*/ false,
+        /*pagedMmuOption*/ false,
+        /*cacheSimmOption*/ true,
+        /*cacheSimmStandard*/ true,
     },
 };
 

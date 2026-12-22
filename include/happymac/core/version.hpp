@@ -5,11 +5,14 @@
 
 namespace happymac {
 
-// x.y.z-stable for a release, x.y.z-dev between releases
-// written only here
-inline constexpr const char* kVersion = "1.0.0-stable";
+// the public number: x.y.z-stable for a release, x.y.z-dev between releases
+#define HAPPYMAC_RELEASE "1.0.1-dev"
 
-// "HappyMac 1.0.0-stable"
+// written only here; an internal build adds machines built, then changes
+// since that count moved
+inline constexpr const char* kVersion = HAPPYMAC_RELEASE;
+
+// "HappyMac " and kVersion
 const char* versionString();
 
 }  // namespace happymac

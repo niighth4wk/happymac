@@ -251,6 +251,8 @@ public:
     // the keyboard's power key grounds adb pin 2 while held
     void powerKey(bool down) { pressKeyboardPower(down); }
     Egret& egret() { return egret_; }
+    // cuda runs ahead between its port writes (exact); off to compare against
+    void setMicrocontrollerRunAhead(bool on) { egret_.setRunAhead(on); }
     const Dfac2& dfac() const { return dfac_; }
     Scc& scc() { return scc_; }
     Swim* swim() { return &swim_; }
@@ -581,6 +583,15 @@ private:
             egretDriven(port, driven, level);
         };
         egret_.setPins(pins);
+        // a pin cuda reads changing first rewinds its run-ahead (the supply: its power sense)
+        supply_.observe([this](bool) { egret_.inputChanged(); });
+        for (Signal* line : {&adbLine_, &pfwLine_, &keyboardPowerLine_, &byteAckLine_, &tipLine_,
+                             &shiftClockLine_, &shiftDataLine_, &iicDataLine_, &iicClockLine_, &resetLine_})
+            line->observe([this](bool) { egret_.inputChanged(); });
+        egret_.setRunAhead(true);
+        // the adb wire is the chip's alone: its traffic is quiet
+        egret_.setUnseenBits(0, uint8_t(1u << kCudaAdbIn | 1u << kCudaAdbOut));
+        adbWire_.setQuiet(true);
         adbDriver_ = adbLine_.addDriver();
         adbLine_.drive(adbDriver_, true);
         treqDriver_ = treqLine_.addDriver();

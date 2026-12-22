@@ -2911,7 +2911,7 @@ inline void DiskBrowser::open(QWidget* parent, const QString& path, InUse inUse)
         return;
     }
     if (b->volumes_.empty()) {
-        const bool floppySized = bytes.size() == 819200 || bytes.size() == 1474560 ||
+        const bool floppySized = b->file_->blocks().size() == 819200 || b->file_->blocks().size() == 1474560 ||
                                  b->file_->container() == happymac::hfs::DiskFile::Container::DiskCopy42;
         if (floppy && floppySized && !b->readOnly() &&
             QMessageBox::question(parent, "Disk Browser",

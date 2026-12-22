@@ -173,6 +173,8 @@ public:
     FloppyDrive& internalDrive() { return internalDrive_; }
     Ram& vram() { return vram_; }
     Egret& egret() { return cuda_; }
+    // cuda runs ahead between its port writes (exact); off to compare against
+    void setMicrocontrollerRunAhead(bool on) { cuda_.setRunAhead(on); }
     const Dfac2& dfac() const { return dfac_; }
     const ValkyrieClock& videoClock() const { return videoClock_; }
     AdbWire& adbWire() { return adbWire_; }
@@ -569,6 +571,15 @@ private:
             cudaDriven(port, driven, level);
         };
         cuda_.setPins(pins);
+        // a pin cuda reads changing first rewinds its run-ahead (the supply: its power sense)
+        supply_.observe([this](bool) { cuda_.inputChanged(); });
+        for (Signal* line : {&adbLine_, &pfwLine_, &keyboardPowerLine_, &byteAckLine_, &tipLine_,
+                             &shiftClockLine_, &shiftDataLine_, &iicDataLine_, &iicClockLine_, &resetLine_})
+            line->observe([this](bool) { cuda_.inputChanged(); });
+        cuda_.setRunAhead(true);
+        // the adb wire is the chip's alone: its traffic is quiet
+        cuda_.setUnseenBits(0, uint8_t(1u << kCudaAdbIn | 1u << kCudaAdbOut));
+        adbWire_.setQuiet(true);
         adbDriver_ = adbLine_.addDriver();
         adbLine_.drive(adbDriver_, true);
         treqDriver_ = treqLine_.addDriver();

@@ -1,10 +1,6 @@
 # HappyMac Machine Status
 
-As of the time writing this file, HappyMac currently emulates 64 Motorola 68k machines and 0 PPC machines. The following is the status for each one:
-
-
-> [!WARNING]
-> *Machines with a 68040 processor may run slower and are not optimized for low-end PCs just yet. Speeding up the 68040 core is ongoing work.
+As of the time writing this file, HappyMac currently emulates 64 Motorola 68k machines and 7 PPC machines. The following is the status for each one:
 
 | Status | Meaning |
 |--------|---------|
@@ -12,6 +8,11 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | **Usable** | Runs well for everyday use, but a part of the machine that you might notice is missing or only partly modelled. |
 | **Incomplete** | Runs, but large parts of the machine are missing. |
 | **Experimental** | Runs only because the emulator fills in a part whose real firmware (or component) is not publicly available. It behaves like the real thing, but doesn't follow real hardware. |
+
+# Motorola 68k machines
+
+> [!WARNING]
+> *Machines with a 68040 processor may run slower and are not optimized for low-end PCs just yet. Speeding up the 68040 core is ongoing work.
 
 ## Compact Macintosh
 
@@ -122,4 +123,24 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Macintosh PowerBook 190\* | Experimental | Its Power Manager runs the PowerBook 5300's program, as its own ROM sends it. The chip's mask ROM is the emulators own. No PC Card slots. |
 | Macintosh PowerBook 190cs\* | Experimental | As the PowerBook 190. ||
 
-*Last Updated 12/20/2026*
+# PowerPC machines
+
+> [!NOTE]
+> The PowerPC core is still young, and it mimics its real hardware closely, caches included, so the PowerPC machines are currently slow and only available in development builds. You can use the experimental "faster processor" option, together with the JIT, to make them faster.
+
+> [!WARNING]
+> The experimental "faster processor" setting is not perfect. It may unintentionally break certain functions/checks that require the machine to run at its ordinary speed. Use this feature only when required.
+
+## Power Macintosh family
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 6100 | Usable | Runs slower than the real machine. The video expansion (HPV) card, the AV card and the DOS card are not available. |
+| Power Macintosh 6100/66 | Usable | As the 6100. |
+| Power Macintosh 7100 | Usable | Runs slower than the real machine. The AV card is not available. |
+| Power Macintosh 7100/80 | Usable | As the 7100. |
+| Power Macintosh 8100 | Usable | As the 7100. |
+| Power Macintosh 8100/100 | Usable | As the 7100. |
+| Power Macintosh 8100/110 | Usable | As the 7100. |
+
+*Last Updated 12/22/2026*

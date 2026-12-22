@@ -16,6 +16,12 @@
 // register kept positive (its flags then alike). when no other instruction
 // of the pass names that register, the passes are alike until the count
 // runs out, and only those before it are counted
+//
+// with the experimental faster processor a pass's time varies with the pace's
+// carried fraction and the full-speed window after i/o, so a pass is proved
+// only where its time is known: every instruction near i/o, the pass's own
+// (each pass the same, charged in full), or none, with no i/o in it (the
+// fraction over n passes worked out at once)
 
 #pragma once
 
@@ -26,6 +32,7 @@
 #include "happymac/core/scheduler.hpp"
 #include "happymac/cpu/m68k/m68000.hpp"
 #include "happymac/machines/machine.hpp"
+#include "happymac/machines/processor_pace.hpp"
 
 namespace happymac {
 
@@ -33,7 +40,7 @@ class IdlePasses {
 public:
     // after a step and its time: true when a pass has just repeated itself.
     // the caller counts steps itself and looks again after nextLookIn() more
-    bool look(M68000& cpu, Machine& m);
+    bool look(M68000& cpu, Machine& m, const ProcessorPace& pace);
     unsigned nextLookIn() const { return countdown_; }
     // a caller that stops counting keeps what was left of the wait
     void lookIn(unsigned long long steps) {
@@ -45,14 +52,19 @@ public:
 
     // whole passes that end before the next event, by `until`, and within
     // an instruction budget
-    uint64_t room(const Scheduler& s, Tick until, unsigned long long instructions) const;
+    uint64_t room(const Scheduler& s, const ProcessorPace& pace, Tick until,
+                  unsigned long long instructions) const;
     // n passes counted: the processor's counters, then the machine's time
-    void repeat(M68000& cpu, Scheduler& s, uint64_t n);
+    void repeat(M68000& cpu, Scheduler& s, ProcessorPace& pace, uint64_t n);
 
     // instructions counted without being run (diagnostic)
     unsigned long long repeated() const { return repeated_; }
 private:
-    void begin(M68000& cpu, Machine& m);
+    void begin(M68000& cpu, Machine& m, const ProcessorPace& pace);
+    // the pace and the i/o as a pass begins
+    void markPace(const Machine& m, const ProcessorPace& pace);
+    // how the proved pass is charged, or false when its time is not known
+    bool provePace(Machine& m, const ProcessorPace& pace);
     void giveUp();
     // a countdown pass that is otherwise this one; its register or -1
     int countdown(M68000& cpu, Machine& m);
@@ -96,7 +108,18 @@ private:
     uint64_t counterLeft_ = 0;
     // the countdown's width: a DBcc's low word, or the whole register
     bool counterLong_ = false;
-    // the last pass proved
+    // the pace as the pass began
+    unsigned multiplierAt_ = 1;
+    unsigned long long nearAt_ = 0, farAt_ = 0;
+    Tick lastIoAt_ = 0;
+    // the last pass proved: its time, or (at the fraction) its cycles
+    enum class Charge { Fixed, Fraction };
+    Charge charge_ = Charge::Fixed;
+    bool passNearIo_ = false;
+    // the last room ended at a quiet event: the pass runs through it and goes on
+    mutable bool quietBound_ = false;
+    bool passHasIo_ = false;
+    Tick passCycles_ = 0;
     unsigned long long passSteps_ = 0;
     Tick passTicks_ = 0;
     unsigned long long repeated_ = 0;

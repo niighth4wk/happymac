@@ -35,26 +35,6 @@ namespace {
 
 // --- icons ---
 
-// a magnifying glass, drawn: sharp at any size and in either theme
-inline QIcon searchIcon() {
-    const QColor ink = darkInUse() ? QColor("#c8c8c8") : QColor("#5a5a5a");
-    QIcon icon;
-    for (int size : {16, 20, 24, 32, 48}) {
-        QPixmap pixmap(size, size);
-        pixmap.fill(Qt::transparent);
-        QPainter p(&pixmap);
-        p.setRenderHint(QPainter::Antialiasing);
-        const double s = size / 16.0;
-        p.setPen(QPen(ink, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
-        p.setBrush(Qt::NoBrush);
-        p.drawEllipse(QPointF(6.5 * s, 6.5 * s), 4.3 * s, 4.3 * s);
-        p.setPen(QPen(ink, 2.0 * s, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(9.8 * s, 9.8 * s), QPointF(14.0 * s, 14.0 * s));
-        icon.addPixmap(pixmap);
-    }
-    return icon;
-}
-
 // the processor family's logo, black or white for the theme
 inline QIcon familyIcon(bool powerPc) {
 #ifdef HAPPYMAC_HAVE_SVG

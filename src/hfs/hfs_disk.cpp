@@ -331,6 +331,8 @@ std::optional<DiskFile> DiskFile::fromBytes(const std::string& path, std::vector
         if (!unwrap(std::move(raw), track->offset, track->length, track->sectorBytes)) return std::nullopt;
         return d;
     }
+    // a macbinary file: the image is its data fork, saved back inside it
+    d.macBinary_ = macbinary::unwrap(file);
     if (file.size() >= cd::kRawSectorBytes && file.size() % cd::kRawSectorBytes == 0 &&
         std::memcmp(file.data(), kSync, sizeof kSync) == 0) {
         // a bin with no sheet: sectors from byte 0
@@ -433,6 +435,12 @@ bool DiskFile::partitioned() const { return hfs::partitioned(blocks_); }
 std::vector<Partition> DiskFile::partitions() const { return partitionsOf(blocks_); }
 
 std::optional<std::vector<uint8_t>> DiskFile::toBytes(std::string* why) const {
+    auto bytes = containerBytes(why);
+    if (bytes && macBinary_) *bytes = macbinary::wrap(*macBinary_, *bytes);
+    return bytes;
+}
+
+std::optional<std::vector<uint8_t>> DiskFile::containerBytes(std::string* why) const {
     if (container_ == Container::CdRaw || container_ == Container::CdCue) {
         std::vector<uint8_t> out = raw_;
         const size_t sectors = blocks_.size() / cd::kUserDataBytes;

@@ -33,6 +33,7 @@ public:
         kClockFactor = 0x9,     ///< write only
         kTest = 0xA,            ///< write only
         kConfig2 = 0xB, kConfig3 = 0xC,
+        kCountTop = 0xE,        ///< 53CF94: count bits 16-23; the chip id after a dma nop with features on
         kFifoBottom = 0xF,      ///< write only
     };
 
@@ -69,6 +70,14 @@ public:
     void reset(bool asserted) override;
     void access(BusCycle& cycle, Address deviceAddress) override;
 
+    // the 53CF94, the fast part: with config 2's features enable a 24-bit counter
+    // and, after a dma nop, its id at $E (Apple's SCSI Manager 4.3, HALc96HWInit.a)
+    void makeFastChip(uint8_t chipId) {
+        fast_ = true;
+        chipId_ = chipId;
+    }
+    bool fastChip() const { return fast_; }
+
     // INT, active high; activeLow for the quadra 700's INT/
     void attachInterrupt(Signal& line, bool activeLow = false);
     void attachClock(Scheduler& scheduler, const MasterClock& clock);
@@ -90,6 +99,11 @@ public:
     using AccessHook = std::function<void(unsigned reg, bool write, uint8_t value)>;
     void onAccess(AccessHook h) { hook_ = std::move(h); }
     uint8_t lastCommand() const { return commandRegister_; }
+    // what a dma engine sees: bytes in the fifo, and the transfer counter
+    unsigned fifoCount() const { return unsigned(fifo_.size()); }
+    uint32_t transferCount() const { return counter_; }
+    // the sequencer and the bus lines it sees, one line
+    std::string describe() const;
 
 private:
     enum class Mode { Disconnected, Initiator };
@@ -110,7 +124,8 @@ private:
     void queueCommand(uint8_t value);
     void startCommand(uint8_t value);
     void resetChip();
-    void flushFifo() { fifo_.clear(); }
+    // flush and reset zero the bottom element too
+    void flushFifo() { fifo_.clear(); bottom_ = 0; }
     bool fifoPush(uint8_t v);
     uint8_t fifoPop();
 
@@ -150,9 +165,10 @@ private:
     AccessHook hook_;
 
     // --- registers ---
-    uint16_t countLoad_ = 0;       ///< "Transfer count", written at 0 and 1
+    uint32_t countLoad_ = 0;       ///< "Transfer count", written at 0 and 1 (and the 53CF94's $E)
     uint32_t counter_ = 0;         ///< "Transfer counter"; 0 loaded means 65536
     std::deque<uint8_t> fifo_;
+    uint8_t bottom_ = 0;           ///< the fifo's bottom element: what an empty fifo gives
     uint8_t commandRegister_ = 0;  ///< "The last executed (or executing) command"
     std::deque<uint8_t> pendingCommands_;   ///< "two deep"
     uint8_t destinationId_ = 0;
@@ -161,6 +177,11 @@ private:
     uint8_t config1_ = 0, config2_ = 0, config3_ = 0;
     uint8_t clockFactor_ = 2;
     uint8_t test_ = 0;
+    bool fast_ = false;
+    uint8_t chipId_ = 0;
+    bool idLatched_ = false;        ///< the 53CF94's id in place of count bits 16-23
+    static constexpr uint8_t kConfig2FeaturesEnable = 1u << 6;
+    bool wideCount() const { return fast_ && (config2_ & kConfig2FeaturesEnable); }
 
     // status, interrupt, sequence step; one stacked behind
     struct Report { uint8_t status = 0; uint8_t interrupt = 0; uint8_t step = 0; };

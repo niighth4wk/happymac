@@ -10,6 +10,7 @@
 
 #include "happymac/core/bus.hpp"
 #include "happymac/core/device.hpp"
+#include "happymac/core/memory.hpp"
 #include "happymac/core/types.hpp"
 
 namespace happymac {
@@ -82,6 +83,7 @@ public:
         rule.acknowledgeOnly = rule.device && rule.device->acknowledgeOnly();
         rules_.push_back(std::move(rule));
         bucketStart_.clear();  // the index is stale; rebuilt lazily
+        touch();
     }
 
     // a rule changed in place: a glue register moving a boundary
@@ -91,10 +93,20 @@ public:
         rule.acknowledgeOnly = rule.device && rule.device->acknowledgeOnly();
         rules_.at(index) = std::move(rule);
         bucketStart_.clear();
+        touch();
     }
 
     MapMode mode() const { return mode_; }
-    void setMode(MapMode m) { mode_ = m; }
+    void setMode(MapMode m) {
+        mode_ = m;
+        touch();
+    }
+
+    // counts every change to how an address decodes, and to what watches the bus;
+    // a processor keeping a page of memory checks it has not moved
+    const uint32_t& generation() const { return generation_; }
+    void touch() { ++generation_; }
+    bool overlayExitArmed() const { return overlayExitArmed_; }
 
     // whether the last cycle went to an i/o device
     bool lastAccessIo() const { return lastAccessIo_; }
@@ -107,12 +119,14 @@ public:
         overlayExitLow_ = low;
         overlayExitHigh_ = high;
         overlayExitArmed_ = true;
+        touch();
     }
 
     // a 24-bit map translated into the 32-bit one (V8)
     // the translation must leave its own results unchanged
     void setAddressTranslation(std::function<Address(Address)> translate) {
         translate_ = std::move(translate);
+        touch();
     }
 
     // the address as the rules see it; instruments use this
@@ -131,11 +145,49 @@ public:
         presentDecoded(cycle);
     }
 
+    // a cycle whose first matching rule is plain ram or rom, answered here as that
+    // device's own access would; false, with nothing changed, for anything else
+    bool presentDirect(BusCycle& cycle) {
+        if (translate_ || overlayExitArmed_ || cycle.kind == AccessKind::InterruptAck) return false;
+        if (bucketStart_.empty()) buildIndex();
+        const Address bucket = cycle.address >> 16;
+        const uint32_t end = bucketStart_[bucket + 1u];
+        for (uint32_t k = bucketStart_[bucket]; k < end; ++k) {
+            const DecodeRule& r = rules_[bucketRules_[k]];
+            if (!r.matches(cycle.address, mode_) || r.acknowledgeOnly) continue;
+            if (!r.device || (r.portBytes != 0 && cycle.size > r.portBytes)) return false;
+            const Device::Storage storage = r.device->storage();
+            if (storage == Device::Storage::None) return false;
+            const Address a = r.deviceAddress(cycle.address);
+            if (storage == Device::Storage::ReadWrite) {
+                auto& ram = static_cast<Ram&>(*r.device);
+                if (a + cycle.size > ram.size()) return false;  // pending there: the next rule's
+                if (cycle.kind == AccessKind::Write) {
+                    writeBigEndian(ram.data() + a, cycle.size, cycle.data);
+                    cycle.completeWrite();
+                } else {
+                    cycle.completeRead(readBigEndian(ram.data() + a, cycle.size));
+                }
+            } else {
+                const auto& rom = static_cast<const Rom&>(*r.device);
+                if (a + cycle.size > rom.size()) return false;
+                if (cycle.kind == AccessKind::Write) cycle.completeWrite();
+                else cycle.completeRead(readBigEndian(rom.data() + a, cycle.size));
+            }
+            lastAccessIo_ = r.io;
+            cycle.termination = r.termination;  // completed with /dtack, so the glue's
+            return true;
+        }
+        return false;
+    }
+
 private:
     void presentDecoded(BusCycle& cycle) {
         if (overlayExitArmed_ && mode_ == MapMode::Overlay &&
-            cycle.address >= overlayExitLow_ && cycle.address <= overlayExitHigh_)
+            cycle.address >= overlayExitLow_ && cycle.address <= overlayExitHigh_) {
             mode_ = MapMode::Normal;
+            touch();
+        }
 
         if (bucketStart_.empty()) buildIndex();
         lastAccessIo_ = false;
@@ -268,6 +320,7 @@ private:
 
     std::vector<DecodeRule> rules_;
     MapMode mode_ = MapMode::Normal;
+    uint32_t generation_ = 0;
     Unmapped unmapped_;
     // rule indices by the top 16 bits; a cache of rules_
     mutable std::vector<uint32_t> bucketStart_;

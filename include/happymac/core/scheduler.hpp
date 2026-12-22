@@ -144,11 +144,32 @@ public:
         return add(now_ + delay, std::move(action), name, true);
     }
 
-    // cancel an event: found by a scan and marked
+    // an event that changes nothing the processor can see (a dma sample to the
+    // speaker), or says so when it does (noteSeen): it runs at its time and an
+    // idle pass is proved across it; repeats end before it, for what it schedules
+    Handle scheduleQuietAfter(Tick delay, Action action, const char* name = "") {
+        return add(now_ + delay, std::move(action), name, false, true);
+    }
+    Handle scheduleQuiet(Tick when, Action action, const char* name = "") {
+        return add(when, std::move(action), name, false, true);
+    }
+    // a quiet event that schedules nothing seen before a seen event already
+    // due (a dma sample whose frame's end is marked): repeats go over it too
+    Handle scheduleSilentAfter(Tick delay, Action action, const char* name = "") {
+        return add(now_ + delay, std::move(action), name, false, true, true);
+    }
+
+    // cancel an event: found by a scan and marked; once the marked outnumber
+    // the live, they are dropped, which leaves the order of the rest as it was
     void cancel(Handle h) {
         if (!h) return;
         for (Event& e : queue_)
-            if (e.handle == h) { e.cancelled = true; return; }
+            if (e.handle == h) {
+                if (!e.cancelled) ++cancelled_;
+                e.cancelled = true;
+                break;
+            }
+        if (cancelled_ > kCancelledKept && cancelled_ * 2 > queue_.size()) dropCancelled();
     }
 
     // run the next event; false when empty
@@ -157,7 +178,7 @@ public:
             Event e = popTop();
             if (e.cancelled) continue;
             now_ = e.when;
-            if (!e.hostPoll) ++eventsRun_;
+            if (!e.hostPoll && !e.quiet) ++eventsRun_;
             e.action();
             return true;
         }
@@ -181,11 +202,18 @@ public:
     Tick nextEventTime() const {
         return queue_.empty() ? ~Tick(0) : queue_.front().when;
     }
-    // the earliest live event that is not a host poll; the far future when none
-    Tick nextMachineEventTime() const {
+    // the earliest live event that is neither a host poll nor silent, and whether it is quiet;
+    // the far future when none
+    Tick nextMachineEventTime(bool* quiet = nullptr) const {
         Tick next = ~Tick(0);
+        bool q = false;
         for (const Event& e : queue_)
-            if (!e.cancelled && !e.hostPoll && e.when < next) next = e.when;
+            if (!e.cancelled && !e.hostPoll && !e.silent &&
+                (e.when < next || (e.when == next && !e.quiet))) {
+                next = e.when;
+                q = e.quiet;
+            }
+        if (quiet) *quiet = q;
         return next;
     }
     // host polls due before `to` wait until then, in their order
@@ -196,9 +224,11 @@ public:
         if (moved) std::make_heap(queue_.begin(), queue_.end());
     }
     // events run so far, for telling whether any ran; a host poll counts
-    // only when it brought input
+    // only when it brought input, a quiet event never
     unsigned long long eventsRun() const { return eventsRun_; }
     void noteHostInput() { ++eventsRun_; }
+    // a quiet event that changed something the processor can see after all
+    void noteSeen() { ++eventsRun_; }
 
 private:
     [[gnu::noinline]] void runDue(Tick deadline) {
@@ -210,7 +240,7 @@ private:
             Event e = popTop();
             now_ = e.when;
             if (hook_) hook_(std::string(e.name));
-            if (!e.hostPoll) ++eventsRun_;
+            if (!e.hostPoll && !e.quiet) ++eventsRun_;
             e.action();
         }
         if (now_ < deadline) now_ = deadline;
@@ -229,6 +259,8 @@ private:
         const char* name;
         bool cancelled = false;
         bool hostPoll = false;
+        bool quiet = false;
+        bool silent = false;
         // ties break on handle, for determinism
         bool operator<(const Event& o) const {
             if (when != o.when) return when > o.when;
@@ -236,9 +268,10 @@ private:
         }
     };
 
-    Handle add(Tick when, Action action, const char* name, bool hostPoll) {
+    Handle add(Tick when, Action action, const char* name, bool hostPoll, bool quiet = false,
+               bool silent = false) {
         const Handle h = nextHandle_++;
-        queue_.push_back(Event{when, h, std::move(action), name, false, hostPoll});
+        queue_.push_back(Event{when, h, std::move(action), name, false, hostPoll, quiet, silent});
         std::push_heap(queue_.begin(), queue_.end());
         return h;
     }
@@ -248,14 +281,26 @@ private:
         std::pop_heap(queue_.begin(), queue_.end());
         Event e = std::move(queue_.back());
         queue_.pop_back();
+        if (e.cancelled) --cancelled_;
         return e;
     }
+
+    // events pop in (when, handle) order, a total order: the heap's layout
+    // never decides which runs first
+    [[gnu::noinline]] void dropCancelled() {
+        queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [](const Event& e) { return e.cancelled; }),
+                     queue_.end());
+        std::make_heap(queue_.begin(), queue_.end());
+        cancelled_ = 0;
+    }
+    static constexpr size_t kCancelledKept = 32;
 
     std::function<void(const std::string&)> hook_;
     // a binary heap, earliest at the front
     std::vector<Event> queue_;
     Tick now_ = 0;
     Handle nextHandle_ = 1;
+    size_t cancelled_ = 0;  // marked events still in the queue
     unsigned long long eventsRun_ = 0;
 };
 

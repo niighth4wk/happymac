@@ -1,6 +1,7 @@
 // main.cpp - happymac-run, the headless diagnostic runner
 // references: Inside Macintosh Vol I-IV (low memory, traps, the sound generator)
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -92,6 +93,35 @@ bool writeWave(const std::string& path, const std::vector<uint8_t>& samples,
     if (data) std::fwrite(samples.data(), 1, data, f);
     std::fclose(f);
     return true;
+}
+
+// a 16-bit pcm wave's first channel, full scale 1.0; empty if it is not one
+std::vector<double> readWave16(const std::string& path) {
+    std::vector<double> out;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    std::vector<uint8_t> b;
+    uint8_t chunk[4096];
+    for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) b.insert(b.end(), chunk, chunk + n);
+    std::fclose(f);
+    auto at32 = [&](size_t i) { return uint32_t(b[i]) | uint32_t(b[i + 1]) << 8 | uint32_t(b[i + 2]) << 16 | uint32_t(b[i + 3]) << 24; };
+    auto at16 = [&](size_t i) { return uint16_t(b[i] | b[i + 1] << 8); };
+    if (b.size() < 12 || std::memcmp(b.data(), "RIFF", 4) || std::memcmp(b.data() + 8, "WAVE", 4)) return out;
+    unsigned channels = 0, bits = 0;
+    for (size_t i = 12; i + 8 <= b.size();) {
+        const uint32_t size = at32(i + 4);
+        const size_t body = i + 8;
+        if (body + size > b.size()) break;
+        if (!std::memcmp(b.data() + i, "fmt ", 4) && size >= 16 && at16(body) == 1) {
+            channels = at16(body + 2);
+            bits = at16(body + 14);
+        } else if (!std::memcmp(b.data() + i, "data", 4) && channels && bits == 16) {
+            for (size_t s = body; s + 2 * channels <= body + size; s += 2 * channels)
+                out.push_back(int16_t(at16(s)) / 32768.0);
+        }
+        i = body + size + (size & 1);
+    }
+    return out;
 }
 
 // 16 bits: cd audio mixed after the sound chip
@@ -198,13 +228,15 @@ inline const char* osTrapName(uint16_t word) {
     }
 }
 
-// whether `device` is in a --watch-device list; empty is none
+// whether `device` is in a --watch-device list; empty is none; NAME* is a prefix
 bool watchedDevice(const std::string& list, const std::string& device) {
     size_t at = 0;
     while (at < list.size()) {
         const size_t comma = list.find(',', at);
         const size_t end = comma == std::string::npos ? list.size() : comma;
         if (list.compare(at, end - at, device) == 0) return true;
+        if (end > at && list[end - 1] == '*' && device.compare(0, end - at - 1, list, at, end - at - 1) == 0)
+            return true;
         if (comma == std::string::npos) break;
         at = comma + 1;
     }
@@ -274,6 +306,9 @@ struct Options {
     // --watch-exception V,...: those vectors' exceptions (hosted only)
     std::vector<unsigned> watchException;
     unsigned watchExceptionTimes = 40;
+    unsigned msrLog = 0;  // a powerpc machine: the last N msr changes, at the report
+    bool nubHost = false;     // --nub-host: a debugger host on the modem port
+    bool nubPackets = false;  // --nub-packets: and print each packet
     // --watch-syscall: only TRAP #0 calls with these D0 numbers
     std::vector<unsigned> watchSyscall;
     // disassemble from here when the drive ejects
@@ -313,6 +348,8 @@ struct Options {
     std::string pram;
     // --pram-out FILE: the parameter ram at the end (hosted)
     std::string pramOut;
+    // --disk-log FILE: each block the hard disk moves, a line each (hosted)
+    std::string diskLog;
     // --serve DIR: run DIR/cmd.txt scripts, answering DIR/ack.N
     std::string serve;
     // --disk-out FILE: the hard disk at the end (hosted)
@@ -345,6 +382,8 @@ struct Options {
     bool fpu = false;
     // the parity option, where offered
     bool parity = false;
+    // --cache-simm / --no-cache-simm: the l2 cache simm; unsaid, as the model shipped
+    std::optional<bool> cacheSimm;
     // --pmmu: an MC68851 in a macintosh ii's amu socket
     bool pmmu = false;
     // --processor-speed N: the experimental faster processor (hosted)
@@ -372,6 +411,8 @@ struct Options {
     int monitor = -1;
     // --audio FILE.wav: what the speaker was driven with
     std::string audio;
+    // --sound-input FILE.wav: a 16-bit wave in a codec's sound input jack, one sample a frame, looped
+    std::string soundInput;
     // trace once the clock's top seconds byte was read N times
     unsigned afterRtcReads = 0;
 };
@@ -380,7 +421,8 @@ struct Options {
 struct Step {
     enum Kind { Run, Goto, Move, Button, Shot, Say, Trace, Key, Peek, Report, Iic,
                 Disasm, Find, Power, Panel, Insert, Eject, CdInsert, Attach,
-                Snapshot, Restore, SaveSnap, LoadSnap, SaveDisk, Hash, Quit, Watch, Adapter, Battery, Bay, Debug, Poke } kind = Run;
+                Snapshot, Restore, SaveSnap, LoadSnap, SaveDisk, Hash, Quit, Watch, Adapter, Battery, Bay, Debug,
+                Poke, At, Go, Speed } kind = Run;
     long long a = 0, b = 0;
     std::string text;
 };
@@ -470,11 +512,12 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             std::sscanf(text.c_str(), "%*s %399s", rest);
             step.kind = Step::Power;
             step.a = std::string(rest) == "down" ? 1 : 0;
-        } else if (w == "disasm") {
+        } else if (w == "disasm" || w == "disasmp") {
             std::sscanf(text.c_str(), "%*s %lli %lli", &a, &b);
             step.kind = Step::Disasm;
             step.a = a;
             step.b = b;
+            if (w == "disasmp") step.text = "physical";
         } else if (w == "snapshot" || w == "restore") {
             // `snapshot NAME`, `restore NAME` (--serve only)
             std::sscanf(text.c_str(), "%*s %399s", rest);
@@ -514,6 +557,11 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.text = rest;
         } else if (w == "hash") {
             step.kind = Step::Hash;
+        } else if (w == "speed") {
+            // `speed N`: the experimental faster processor's multiplier from here, 1 its own speed
+            step.kind = Step::Speed;
+            step.a = 1;
+            std::sscanf(text.c_str(), "%*s %lld", &step.a);
         } else if (w == "debug") {
             // `debug on|off`: the --debug log for part of a run
             rest[0] = 0;
@@ -522,6 +570,9 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.a = std::string(rest) == "on" ? 1 : 0;
         } else if (w == "quit") {
             step.kind = Step::Quit;
+        } else if (w == "go") {
+            // `go`: the debugger host resumes a stopped nub
+            step.kind = Step::Go;
         } else if (w == "report") {
             step.kind = Step::Report;
         } else if (w == "iic") {
@@ -530,6 +581,29 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             std::sscanf(text.c_str(), "%*s %lli", &a);
             step.kind = Step::Iic;
             step.a = a;
+        } else if (w == "at") {
+            // `at ADDR N [rR BYTES]`: the registers the next N times a powerpc reaches
+            // ADDR (0 clears), and BYTES of memory at register R's address
+            b = 1;
+            unsigned reg = 0, bytes = 0;
+            std::sscanf(text.c_str(), "%*s %lli %lli r%u %u", &a, &b, &reg, &bytes);
+            step.kind = Step::At;
+            step.a = a;
+            step.b = b;
+            if (bytes) step.text = std::to_string(reg & 31) + " " + std::to_string(bytes);
+            // `at ADDR N trace M`: also trace M instructions from the nth time
+            long long traceCount = 0;
+            if (std::sscanf(text.c_str(), "%*s %*s %*s trace %lli", &traceCount) == 1)
+                step.text = std::to_string(reg & 31) + " " + std::to_string(bytes) + " " + std::to_string(traceCount);
+            // `... when rR VALUE`: count only the times register R holds VALUE
+            const size_t when = text.find(" when r");
+            unsigned whenReg = 0;
+            unsigned long long whenValue = 0;
+            if (when != std::string::npos && std::sscanf(text.c_str() + when, " when r%u %lli", &whenReg, &whenValue) == 2) {
+                if (step.text.empty()) step.text = std::to_string(reg & 31) + " " + std::to_string(bytes);
+                if (std::count(step.text.begin(), step.text.end(), ' ') < 2) step.text += " 0";
+                step.text += " " + std::to_string(whenReg & 31) + " " + std::to_string(whenValue);
+            }
         } else if (w == "find") {
             // `find VALUE [BYTES]`: BYTES bounds the search (64 MB)
             b = 0;
@@ -543,6 +617,11 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.kind = Step::Peek;
             step.text = w;
             step.a = a;
+            step.b = 1;
+        } else if (w == "htab") {
+            // `htab`: the 601's page table summed up
+            step.kind = Step::Peek;
+            step.text = w;
             step.b = 1;
         } else if (w == "poke") {
             // `poke ADDR WORD...`: words written to physical memory
@@ -726,6 +805,12 @@ Options parse(int argc, char** argv) {
                 at = comma + 1;
             }
         }
+        else if (a == "--nub-host")
+            o.nubHost = true;
+        else if (a == "--nub-packets")
+            o.nubHost = o.nubPackets = true;
+        else if (a == "--msr-log" && more)
+            o.msrLog = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 0));
         else if (a == "--watch-exception-times" && more)
             o.watchExceptionTimes =
                 static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 0));
@@ -803,6 +888,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--script" && more) o.script = argv[++i];
         else if (a == "--pram" && more) o.pram = argv[++i];
         else if (a == "--pram-out" && more) o.pramOut = argv[++i];
+        else if (a == "--disk-log" && more) o.diskLog = argv[++i];
         else if (a == "--serve" && more) o.serve = argv[++i];
         else if (a == "--disk-out" && more) o.diskOut = argv[++i];
         else if (a == "--bay-disk" && more) o.bayDisk = argv[++i];
@@ -827,6 +913,8 @@ Options parse(int argc, char** argv) {
         else if (a == "--dock-fpu") o.dockFpu = true;
         else if (a == "--fpu") o.fpu = true;
         else if (a == "--parity") o.parity = true;
+        else if (a == "--cache-simm") o.cacheSimm = true;
+        else if (a == "--no-cache-simm") o.cacheSimm = false;
         else if (a == "--pmmu") o.pmmu = true;
         else if (a == "--processor-speed" && more) {
             o.processorSpeed = unsigned(std::strtoul(argv[++i], nullptr, 10));
@@ -885,6 +973,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--scsi-disk-adapter") o.scsiDiskAdapter = true;
         else if (a == "--brightness" && more) o.brightness = int(std::strtol(argv[++i], nullptr, 16));
         else if (a == "--audio" && more) o.audio = argv[++i];
+        else if (a == "--sound-input" && more) o.soundInput = argv[++i];
         else if (a == "--after-rtc" && more)
             o.afterRtcReads = unsigned(std::strtoul(argv[++i], nullptr, 0));
         else if (a == "--rtc-seconds" && more) {
@@ -2222,6 +2311,25 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+    // --disasm-ppc-file FILE OFFSET COUNT: powerpc code in a file, addresses as offsets
+    for (int i = 1; i + 3 < argc; ++i)
+        if (std::string(argv[i]) == "--disasm-ppc-file") {
+            std::vector<uint8_t> bytes;
+            if (std::FILE* f = std::fopen(argv[i + 1], "rb")) {
+                int ch;
+                while ((ch = std::fgetc(f)) != EOF) bytes.push_back(uint8_t(ch));
+                std::fclose(f);
+            }
+            if (bytes.empty()) { std::printf("could not read %s\n", argv[i + 1]); return 1; }
+            uint32_t at = uint32_t(std::strtoull(argv[i + 2], nullptr, 0)) & ~3u;
+            const unsigned long long count = std::strtoull(argv[i + 3], nullptr, 0);
+            for (unsigned long long k = 0; k < count && at + 3 < bytes.size(); ++k, at += 4) {
+                const uint32_t w = uint32_t(bytes[at]) << 24 | uint32_t(bytes[at + 1]) << 16 |
+                                   uint32_t(bytes[at + 2]) << 8 | bytes[at + 3];
+                std::printf("  $%06X  %08X  %s\n", unsigned(at), unsigned(w), Ppc601::disassemble(w, at).c_str());
+            }
+            return 0;
+        }
     // --disasm-hc05-file FILE OFFSET ORIGIN COUNT: 68HC05 code
     for (int i = 1; i + 4 < argc; ++i)
         if (std::string(argv[i]) == "--disasm-hc05-file") {
@@ -2377,6 +2485,13 @@ int main(int argc, char** argv) {
         case MachineKind::MacintoshPowerBook190:
         case MachineKind::MacintoshPowerBook190cs:
         case MachineKind::MacintoshPerforma600:
+        case MachineKind::PowerMacintosh6100:
+        case MachineKind::PowerMacintosh7100:
+        case MachineKind::PowerMacintosh8100:
+        case MachineKind::PowerMacintosh6100_66:
+        case MachineKind::PowerMacintosh7100_80:
+        case MachineKind::PowerMacintosh8100_100:
+        case MachineKind::PowerMacintosh8100_110:
             // every machine but the compact ones goes through MachineHost
             return runHosted(o, std::move(*rom), *profile);
         case MachineKind::MacintoshPlus:

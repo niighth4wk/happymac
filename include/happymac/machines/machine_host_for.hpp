@@ -21,7 +21,10 @@ public:
 
     const MachineProfile& profile() const override { return mac_.profile(); }
     Machine& machine() override { return mac_.machine(); }
-    M68000& cpu() override { return mac_.cpu(); }
+    M68000* m68k() override { return &mac_.cpu(); }
+    M68000& cpu() { return mac_.cpu(); }
+    bool processorHalted() override { return mac_.cpu().state().halted; }
+    uint32_t processorPc() override { return mac_.cpu().state().pc; }
 
     // instructions without machine time passing before runFrame gives up
     static constexpr unsigned long long kStallSteps = 1'000'000;
@@ -36,8 +39,8 @@ public:
         unsigned long long steps = 0;
         // a million instructions with no machine time is a defect: return to say so
         Tick checked = scheduler.now();
-        // an idle loop's passes are counted, not run, at the processor's own speed
-        const bool idleSkip = cpu.mc68040() && pace.multiplier() == 1;
+        // an idle loop's passes are counted, not run, at any speed (on a 68040)
+        const bool idleSkip = cpu.mc68040();
         unsigned long long idleLookAt = idleSkip ? idle_.nextLookIn() : ~0ull;
         while (MachineHostFor::frameCount() == startFrame && scheduler.now() < until) {
             if (steps != 0 && steps % kStallSteps == 0) {
@@ -63,9 +66,9 @@ public:
             if (cpu.state().halted) break;
             if (afterStep(context, MachineHostFor::supplyOn())) break;
             if (steps >= idleLookAt) {
-                if (idle_.look(cpu, m)) {
-                    const uint64_t n = idle_.room(scheduler, until, ~0ull);
-                    idle_.repeat(cpu, scheduler, n);
+                if (idle_.look(cpu, m, pace)) {
+                    const uint64_t n = idle_.room(scheduler, pace, until, ~0ull);
+                    idle_.repeat(cpu, scheduler, pace, n);
                     steps += n * idle_.passInstructions();
                 }
                 idleLookAt = steps + idle_.nextLookIn();
@@ -199,6 +202,10 @@ public:
     }
     Via* secondVia() override {
         if constexpr (requires { mac_.via2(); }) return &mac_.via2();
+        return nullptr;
+    }
+    Scc* serialController() override {
+        if constexpr (requires { { mac_.scc() } -> std::same_as<Scc&>; }) return &mac_.scc();
         return nullptr;
     }
 
@@ -359,6 +366,11 @@ public:
             return mac_.externalVideo().monitorConnected() ? 1 : 0;
         return 0;
     }
+    HappyMacDisplayCard* slotDisplayCard(size_t i) override {
+        if constexpr (requires { mac_.slotCards(); })
+            return i < mac_.slotCards().screens() ? mac_.slotCards().displayCard(i) : nullptr;
+        return nullptr;
+    }
     bool slotCardIsDisplayCard(size_t i) override {
         if constexpr (requires { mac_.slotCards(); })
             return i < mac_.slotCards().screens() && mac_.slotCards().displayCard(i) != nullptr;
@@ -495,6 +507,13 @@ public:
     }
     void fitParityOption(bool fitted) override {
         if constexpr (requires { mac_.fitParityOption(true); }) mac_.fitParityOption(fitted);
+    }
+    Egret* egretChip() override {
+        if constexpr (requires { mac_.egret(); }) return &mac_.egret();
+        return nullptr;
+    }
+    void setMicrocontrollerRunAhead(bool on) override {
+        if constexpr (requires { mac_.setMicrocontrollerRunAhead(true); }) mac_.setMicrocontrollerRunAhead(on);
     }
     void fitFpuCard(bool fitted) override {
         if constexpr (requires { mac_.fitFpuCard(true); }) mac_.fitFpuCard(fitted);

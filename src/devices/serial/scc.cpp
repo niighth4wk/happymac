@@ -1,11 +1,19 @@
 // scc.cpp - the zilog z8530 serial communications controller
-// references: Zilog SCC/ESCC User's Manual 1992; Inside Macintosh Vol III
+// references: Zilog SCC/ESCC User's Manual 1992; Inside Macintosh Vol III; Am79C950 (Curio) 3.6.7
 
 #include "happymac/devices/serial/scc.hpp"
 
 #include <cmath>
+#include <string>
 
 namespace happymac {
+
+namespace {
+constexpr unsigned kFlagBits = 8;
+// curio's localtalk framing (Am79C950 3.6.7.2)
+constexpr unsigned kLocalTalkSyncBits = 3;
+constexpr unsigned kLocalTalkAbortBits = 13;
+}  // namespace
 
 Scc::Scc(std::string name, unsigned registerSelectShift)
     : name_(std::move(name)), registerShift_(registerSelectShift) {}
@@ -62,11 +70,20 @@ void Scc::attachWaitRequest(Channel channel, Signal& line) {
     updateWaitRequest(channel);
 }
 
+void Scc::attachTransmitRequest(Channel channel, Signal& line) {
+    Port& p = port_[channel];
+    p.transmitRequestLine = &line;
+    p.transmitRequestDriver = line.addDriver();
+    updateWaitRequest(channel);
+}
+
 // request mode: driven, low while a transfer is wanted (WR1 D6, 2.5.2.2);
 // wait mode: open-drain, low only inside a cpu access to the data
 // register (2.5.1), which no other pin can see during the access
 void Scc::updateWaitRequest(Channel c) {
     Port& p = port_[c];
+    // REQ#: the level, low with room in the buffer
+    if (p.transmitRequestLine) p.transmitRequestLine->drive(p.transmitRequestDriver, p.txBufferFull);
     if (!p.waitRequestLine) return;
     const bool requestFunction = (p.wr[1] & kWr1RequestFunction) != 0;
     p.waitRequestLine->driveTristate(p.waitRequestDriver, !dmaRequest(c),
@@ -93,6 +110,8 @@ void Scc::resetPort(Port& p) {
     p.shifting = false;
     p.slot = Slot::Idle;
     p.inFrame = false;
+    p.closingFlag = false;
+    p.localTalkFrame = false;
     p.onesRun = 0;
     ++p.txGeneration;
     // reset stops the baud rate generator (WR14 D0 = 0)
@@ -103,6 +122,8 @@ void Scc::resetPort(Port& p) {
     p.rr1Latched = 0;
     p.hunting = true;
     p.rxFirstArmed = true;
+    p.enr = 0;
+    p.wr7Prime = 0;
 }
 
 void Scc::hardwareReset() {
@@ -130,9 +151,13 @@ void Scc::access(BusCycle& cycle, Address deviceAddress) {
     if (cycle.kind == AccessKind::InterruptAck) return;
 
     // bCtl 0, aCtl 2, bData 4, aData 6 (IM III)
-    const unsigned select = (deviceAddress >> registerShift_) & 0x3u;
+    const unsigned select = (deviceAddress >> registerShift_) & 0x7u;
     const Channel channel = (select & 1u) ? kChannelA : kChannelB;
     const bool dataPort = (select & 2u) != 0;
+    if (extendedAddress_ && (select & 4u)) {
+        enhancedAccess(cycle, channel, dataPort);
+        return;
+    }
 
     if (cycle.kind == AccessKind::Read) {
         // an odd byte read resets the chip (IM III); not behind the iifx iop
@@ -165,6 +190,39 @@ void Scc::access(BusCycle& cycle, Address deviceAddress) {
     cycle.completeWrite();
 }
 
+// E/N# high: wr0's pointer picks ENRA/ENRB (2) or VERSION (3); 0, 1 and 4-15
+// "are NOT permitted and will be read as zeros" (Am79C950 3.3.6, 3.6.7)
+void Scc::enhancedAccess(BusCycle& cycle, Channel c, bool dataPort) {
+    Port& p = port_[c];
+    const bool write = cycle.kind != AccessKind::Read;
+    if (dataPort) {
+        // the book gives E/N# only with D/C# low
+        notBuilt(name_ + "'s enhanced address space with D/C# high");
+        if (write) cycle.completeWrite();
+        else cycle.completeRead(0);
+        return;
+    }
+    const unsigned reg = p.pointer;
+    p.pointer = 0;  // the pointer returns to wr0 after the access (3.6.4)
+    uint8_t value = write ? static_cast<uint8_t>(cycle.data) : 0;
+    if (hook_) hook_(c, write, 32 + reg, value);
+    if (reg == 2) {
+        if (write) {
+            p.enr = value & kEnrImplemented;
+            if (p.enr & kEnrExtendedFifo) notBuilt(name_ + "'s extended 8-byte FIFOs (EFEN)");
+        } else {
+            value = p.enr;
+        }
+    } else if (reg == 3) {
+        // VERSION: 11 then a revision id the book does not give; writes are ignored
+        if (!write) notBuilt(name_ + "'s VERSION register (its revision id)");
+    } else if (write) {
+        notBuilt(name_ + "'s enhanced address space, a write with the pointer at " + std::to_string(reg));
+    }
+    if (write) cycle.completeWrite();
+    else cycle.completeRead(static_cast<BusData>(value));
+}
+
 // --- registers ---
 
 void Scc::writeControl(Channel c, uint8_t value) {
@@ -190,6 +248,12 @@ void Scc::writeControl(Channel c, uint8_t value) {
 
     // a new time constant waits for the next load (3.1)
     if (target == 12 || target == 13) brgCatchUp(c);
+    // the escc: with wr15 d0 set a write to wr7 reaches wr7' (Am79C950 3.6.4.2)
+    if (target == 7 && extendedAddress_ && (p.wr[15] & kWr15Wr7PrimeEnable)) {
+        p.wr7Prime = value;
+        return;
+    }
+
     const uint8_t before = p.wr[target];
     p.wr[target] = value;
 
@@ -559,6 +623,7 @@ void Scc::startSdlc(Channel c) {
     p.shifting = true;
     p.slot = Slot::Flag;
     p.inFrame = false;
+    p.closingFlag = false;
     const uint64_t gen = ++p.txGeneration;
     scheduler_->schedule(boundary, [this, c, gen] { slotEnded(c, gen); }, "SCC transmit");
 }
@@ -584,8 +649,12 @@ void Scc::slotEnded(Channel c, uint64_t generation) {
     const Slot finished = p.slot;
     if (asynchronous(c)) {
         ++p.charactersSent;
-        // local loopback feeds the receiver (2.6.1)
+        // local loopback feeds the receiver and keeps TxD (2.6.1)
         if (p.wr[14] & kWr14LocalLoopback) receive(c, p.shiftCharacter);
+        if (characterSent_) {
+            const unsigned width = txCharacterBits(c);
+            characterSent_(c, static_cast<uint8_t>(p.shiftCharacter & ((1u << width) - 1u)));
+        }
         p.slot = Slot::Idle;
         startAsync(c);
         updateInterrupt();
@@ -600,16 +669,34 @@ void Scc::slotEnded(Channel c, uint64_t generation) {
 void Scc::beginSdlcSlot(Channel c, Tick at) {
     Port& p = port_[c];
     const Tick bit = bitTicks(c);
-    if (!(p.wr[5] & kWr5TxEnable) || bit == 0) {
+    const bool localTalk = (p.enr & kEnrLocalTalk) != 0;
+    const bool enabled = (p.wr[5] & kWr5TxEnable) != 0;
+    // curio's localtalk: a frame begun runs to its abort after the enable drops
+    const bool closingDisabled = localTalk && p.localTalkFrame && !enabled;
+    if ((!enabled && !closingDisabled) || bit == 0) {
         p.slot = Slot::Idle;
         p.inFrame = false;
         p.sendingCrc = false;
+        p.localTalkFrame = false;
         p.idleAnchor = at;
         return;
     }
     unsigned bits = 0;
     const Slot finished = p.slot;
-    if (p.txBufferFull) {
+    const bool closingFlag = p.closingFlag;
+    p.closingFlag = false;
+    if (localTalk && closingFlag && finished == Slot::Flag) {
+        // curio's localtalk: the closing flag is followed by an abort
+        p.slot = Slot::Closing;
+        p.inFrame = false;
+        bits = kLocalTalkAbortBits;
+    } else if (localTalk && enabled && p.txBufferFull && !p.inFrame && finished != Slot::Opening) {
+        // curio's localtalk: a sync pulse and two flags open the frame
+        p.slot = Slot::Opening;
+        p.localTalkFrame = true;
+        p.onesRun = 0;
+        bits = kLocalTalkSyncBits + 2u * kFlagBits;
+    } else if (p.txBufferFull) {
         const uint8_t data = p.txBuffer;
         p.txBufferFull = false;
         if (p.wr[1] & kWr1TxInterruptEnable) p.txInterruptPending = true;
@@ -629,7 +716,7 @@ void Scc::beginSdlcSlot(Channel c, Tick at) {
         p.inFrame = true;
     } else if (p.inFrame && finished == Slot::Data) {
         // underrun: crc and flag, abort, or flags (table 4-9)
-        if (!p.txUnderrunLatch) {
+        if (!p.txUnderrunLatch || closingDisabled) {
             if (p.wr[10] & kWr10AbortOnUnderrun) {
                 p.slot = Slot::Abort;
                 bits = 8;
@@ -645,7 +732,7 @@ void Scc::beginSdlcSlot(Channel c, Tick at) {
             p.slot = Slot::Flag;
             p.inFrame = false;
             p.onesRun = 0;
-            bits = 8;
+            bits = kFlagBits;
         }
     } else if (finished == Slot::Crc || finished == Slot::Abort) {
         // closing flag sets TxIP and TBE
@@ -653,13 +740,15 @@ void Scc::beginSdlcSlot(Channel c, Tick at) {
         if (p.wr[1] & kWr1TxInterruptEnable) p.txInterruptPending = true;
         if (finished == Slot::Crc) ++p.framesSent;
         p.slot = Slot::Flag;
+        p.closingFlag = true;
         p.inFrame = false;
         p.onesRun = 0;
-        bits = 8;
+        bits = kFlagBits;
     } else {
         // idle line, boundaries from here
         p.slot = Slot::Idle;
         p.inFrame = false;
+        p.localTalkFrame = false;
         p.idleAnchor = at;
         return;
     }
@@ -681,6 +770,8 @@ void Scc::sendAbort(Channel c) {
         if (bit != 0) {
             p.slot = Slot::Abort;
             p.inFrame = false;
+            p.closingFlag = false;
+            p.localTalkFrame = false;
             p.shifting = true;
             p.onesRun = 0;
             const uint64_t gen = ++p.txGeneration;
@@ -698,9 +789,30 @@ void Scc::sendAbort(Channel c) {
 
 // --- receiver ---
 
+// in local loopback the receiver hears the transmitter, not RxD (2.6.1)
+void Scc::characterArrived(Channel c, uint8_t character) {
+    if (port_[c].wr[14] & kWr14LocalLoopback) return;
+    if (!asynchronous(c)) return;
+    receive(c, character);
+}
+
+// start, data, parity and stop bits at the receiver's width
+Tick Scc::characterTicks(Channel c) const {
+    const Tick bit = bitTicks(c);
+    if (bit == 0) return 0;
+    const Port& p = port_[c];
+    static constexpr unsigned kStopHalves[4] = {0, 2, 3, 4};
+    const unsigned halves = 2u * (1u + rxCharacterBits(c) +
+                                  ((p.wr[4] & kWr4ParityEnable) ? 1u : 0u)) +
+                            kStopHalves[(p.wr[4] >> 2) & 0x03u];
+    return bit * halves / 2u;
+}
+
 void Scc::receive(Channel c, uint8_t character) {
     Port& p = port_[c];
     if (!(p.wr[3] & kWr3RxEnable)) return;
+    // curio's localtalk: enabling the transmitter disables the receiver (3.6.7.2)
+    if ((p.enr & kEnrLocalTalk) && sdlc(c) && (p.wr[5] & kWr5TxEnable)) return;
     const unsigned width = rxCharacterBits(c);
     const uint8_t value = static_cast<uint8_t>(character & ((1u << width) - 1u));
     if (p.rxCount == kRxFifoDepth) {

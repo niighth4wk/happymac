@@ -70,6 +70,31 @@ public:
 
     unsigned long long instructions() const { return instructions_; }
 
+    // everything step() changes in the core, to put back
+    struct State {
+        Registers r;
+        bool waiting = false, stopped = false, halted = false;
+        uint8_t haltOpcode = 0;
+        uint16_t haltAddress = 0;
+        unsigned long long instructions = 0;
+    };
+    State state() const { return {r_, waiting_, stopped_, halted_, haltOpcode_, haltAddress_, instructions_}; }
+    void setState(const State& s) {
+        r_ = s.r;
+        waiting_ = s.waiting;
+        stopped_ = s.stopped;
+        halted_ = s.halted;
+        haltOpcode_ = s.haltOpcode;
+        haltAddress_ = s.haltAddress;
+        instructions_ = s.instructions;
+    }
+
+    /// The operand address the next step() will write, or -1 when it writes
+    /// none (stack pushes are not counted). Reads only the instruction's bytes.
+    int nextOperandWrite();
+
+    bool hooked() const { return bool(hook_); }
+
     /// **An instrument**: the address of each instruction before it runs.
     void onInstruction(std::function<void(uint16_t pc)> hook) {
         hook_ = std::move(hook);

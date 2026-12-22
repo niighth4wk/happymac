@@ -4,6 +4,7 @@
         <file alias="happymac_banner.png">assets/happymac_banner.png</file>
         <file alias="messages/warning_1.png">assets/messages/warning_1.png</file>
         <file alias="messages/warning_2.png">assets/messages/warning_2.png</file>
+        <file alias="messages/welcome.png">assets/messages/welcome.png</file>
         <file alias="icons/machine.png">assets/icons/machine.png</file>
         <file alias="icons/display.png">assets/icons/display.png</file>
         <file alias="icons/floppy_drives.png">assets/icons/floppy_drives.png</file>

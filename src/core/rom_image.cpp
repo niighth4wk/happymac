@@ -91,6 +91,13 @@ constexpr RomIdentity kKnownRoms[] = {
     // powerbook 190, 190cs: decoder $15, cpu id $180B, box flag $4F
     {0x4D27039Cu, "Macintosh PowerBook 190", "also the PowerBook 190cs",
      {"pb190cs"}},
+    // power macintosh 6100, 7100 and 8100: one 4 MB rom (DN ch. 2)
+    {0x9FEB69B3u, "Power Macintosh 6100", "also the 7100, 8100 and 6100/66",
+     {"pm7100", "pm8100", "pm6100-66"}},
+    // the enhanced models' new rom, release $23F1, august 1994: the 7100/80,
+    // 8100/100 and 8100/110; the 6100/66 kept the first (their DN table 1-3)
+    {0x9B7A3AADu, "Power Macintosh 7100/80", "also the 8100/100 and 8100/110",
+     {"pm8100-100", "pm8100-110"}},
     // iivx, iivi and performa 600
     {0x4957EB49u, "Macintosh IIvx", "also the IIvi and Performa 600",
      {"iivi", "performa600"}},

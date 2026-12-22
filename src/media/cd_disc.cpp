@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "happymac/media/disk_copy.hpp"
+#include "happymac/media/macbinary.hpp"
 #include "happymac/core/file_io.hpp"
 
 namespace happymac {
@@ -82,6 +83,8 @@ std::optional<CdDisc> CdDisc::open(const std::string& path, std::string* why) {
         std::vector<uint8_t> bytes;
         if (!readFile(path, bytes)) return fail("the file could not be opened");
         if (bytes.empty()) return fail("the file is empty");
+        // a macbinary file: the disc is its data fork (a disc is never written)
+        macbinary::unwrap(bytes);
         // .image: raw sectors (disk copy 6) or a disk copy 4.2 container
         if (const auto header = diskcopy::readHeader(bytes)) {
             const auto first = bytes.begin() + std::ptrdiff_t(diskcopy::Header::kSize);

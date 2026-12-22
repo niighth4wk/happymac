@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "happymac/media/macbinary.hpp"
+
 namespace happymac {
 
 // one nibble: its byte, and the bit cells it takes
@@ -210,6 +212,8 @@ private:
     // twelve tag bytes a sector; empty for raw
     std::vector<uint8_t> tags_;
     Container container_ = Container::Raw;
+    // a macbinary wrapper around the file, kept for write-back
+    std::optional<macbinary::Wrapper> macBinary_;
     // the container's disk name
     std::string containerName_;
     // disk copy's format byte, kept for write-back

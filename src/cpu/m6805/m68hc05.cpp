@@ -77,6 +77,25 @@ M68hc05::AccessCycles M68hc05::upcomingAccesses() {
     return accessCycles(read(r_.pc));
 }
 
+int M68hc05::nextOperandWrite() {
+    if (halted_ || waiting_ || stopped_) return -1;
+    if (!flag(kI) && bus_.pendingInterrupt()) return -1;   // pushes only
+    const uint8_t op = read(r_.pc);
+    if (!accessCycles(op).write) return -1;
+    const unsigned hi = op >> 4;
+    auto byte = [&](unsigned k) { return unsigned(read(static_cast<uint16_t>(r_.pc + k))); };
+    auto word = [&] { return (byte(1) << 8) | byte(2); };
+    // the effective addresses as execute() forms them
+    switch (hi) {
+    case 0x1: case 0x3: case 0xB: return int(byte(1));                  // BSET/BCLR, RMW, STA/STX direct
+    case 0x6: case 0xE: return int(static_cast<uint16_t>(r_.x + byte(1)));   // IX1
+    case 0x7: case 0xF: return int(r_.x);                               // IX
+    case 0xC: return int(word());                                       // EXT
+    case 0xD: return int(static_cast<uint16_t>(word() + r_.x));         // IX2
+    default: return -1;
+    }
+}
+
 unsigned M68hc05::step() {
     if (halted_) return 1;
     if (!flag(kI)) {

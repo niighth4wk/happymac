@@ -181,6 +181,8 @@ std::optional<MfmDisk> MfmDisk::load(std::string name, const std::string& path) 
     std::fclose(f);
     if (read != file.size()) return std::nullopt;
     if (moof::isMoof(file)) return loadMoof(std::move(name), path, std::move(file));
+    // the image may be a macbinary file's data fork
+    std::optional<macbinary::Wrapper> wrapper = macbinary::unwrap(file);
 
     const size_t single = size_t(kTracks) * kSides * kSectorsSingleDensity *
                           kSectorSize;
@@ -215,6 +217,7 @@ std::optional<MfmDisk> MfmDisk::load(std::string name, const std::string& path) 
         disk.diskCopyEncoding_ = header->encoding;
         disk.diskCopyFormat_ = header->format;
     }
+    disk.macBinary_ = std::move(wrapper);
     return disk;
 }
 
@@ -489,6 +492,7 @@ std::optional<MfmDisk::FlushResult> MfmDisk::flush() {
     } else {
         out = image_;
     }
+    if (macBinary_ && !moof()) out = macbinary::wrap(*macBinary_, out);
     FILE* f = openFile(path_, "wb");
     if (!f) return std::nullopt;
     const size_t wrote = std::fwrite(out.data(), 1, out.size(), f);

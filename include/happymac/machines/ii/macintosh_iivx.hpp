@@ -210,6 +210,8 @@ public:
     }
     void powerKey(bool down) { pressKeyboardPower(down); }
     Egret& egret() { return egret_; }
+    // egret runs ahead between its port writes (exact); off to compare against
+    void setMicrocontrollerRunAhead(bool on) { egret_.setRunAhead(on); }
     const Dfac& dfac() const { return dfac_; }
     Scc& scc() { return scc_; }
     Swim* swim() { return &swim_; }
@@ -511,6 +513,15 @@ private:
             egretDriven(port, driven, level);
         };
         egret_.setPins(pins);
+        // a pin egret reads changing first rewinds its run-ahead
+        supply_.observe([this](bool) { egret_.inputChanged(); });
+        for (Signal* line : {&adbLine_, &keyboardPowerLine_, &resetLine_, &viaFullLine_, &sysSessionLine_,
+                             &shiftClockLine_, &shiftDataLine_})
+            line->observe([this](bool) { egret_.inputChanged(); });
+        egret_.setRunAhead(true);
+        // the adb wire is the chip's alone: its traffic is quiet
+        egret_.setUnseenBits(0, uint8_t(1u << kEgretAdbIn | 1u << kEgretAdbOut));
+        adbWire_.setQuiet(true);
         adbDriver_ = adbLine_.addDriver();
         adbLine_.drive(adbDriver_, true);
         xcvrSessionDriver_ = xcvrSessionLine_.addDriver();

@@ -32,9 +32,22 @@ public:
     virtual bool isMemory() const { return false; }
     // an instrument may read it (no time, no burst); memory, or a path to it
     virtual bool inspectable() const { return isMemory(); }
+    // whether an instrument's read here finds memory; false where an access would stop the machine
+    virtual bool holdsMemory(Address deviceAddress, unsigned size) const {
+        (void)deviceAddress;
+        (void)size;
+        return true;
+    }
 
     // decoded on interrupt acknowledge cycles only (cpu space)
     virtual bool acknowledgeOnly() const { return false; }
+
+    // plain ram or rom, which the decoder may answer itself (memory.hpp)
+    enum class Storage : uint8_t { None, ReadWrite, ReadOnly };
+    Storage storage() const { return storage_; }
+
+protected:
+    Storage storage_ = Storage::None;
 };
 
 }  // namespace happymac

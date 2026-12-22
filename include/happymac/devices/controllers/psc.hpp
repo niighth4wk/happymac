@@ -148,6 +148,16 @@ public:
         case kSize: size_ = uint16_t(v >> 16); break;
         default: break;
         }
+        // a sample due may now end a frame, or no longer; the frame's end moves
+        if (event_) {
+            dropFrameMark();
+            if (eventQuiet_ != !endsFrame()) {
+                scheduler_->cancel(event_);
+                scheduleNext();
+            } else if (eventQuiet_) {
+                markFrameEnd();
+            }
+        }
         c.completeWrite();
     }
 
@@ -174,6 +184,7 @@ private:
         if (!scheduler_) return;
         if (event_) scheduler_->cancel(event_);
         event_ = 0;
+        dropFrameMark();
         const double rate = sampleRate();
         period_ = 0;
         if (rate <= 0) {
@@ -188,13 +199,44 @@ private:
         nextAt_ = double(lastSampleAt_) + period_;
         scheduleNext();
     }
+    // the next sample raises the frame request
+    bool endsFrame() const {
+        return ((comCtl_ >> kFrameInterruptEnable) & 1u) && size_ != 0 && frameSamples_ + 1u >= size_;
+    }
     void scheduleNext() {
         const Tick at = Tick(nextAt_);
         const Tick now = scheduler_->now();
-        event_ = scheduler_->scheduleAfter(at > now ? at - now : 0, [this] { sample(); }, "PSC sound");
+        const Tick delay = at > now ? at - now : 0;
+        // only a frame's last sample is seen: the others read ram and feed the
+        // speaker, and the frame's end is marked ahead by a seen event, so an
+        // idle pass's repeats go over them
+        eventQuiet_ = !endsFrame();
+        if (eventQuiet_) {
+            markFrameEnd();
+            event_ = scheduler_->scheduleSilentAfter(delay, [this] { sample(); }, "PSC sound");
+        } else {
+            event_ = scheduler_->scheduleAfter(delay, [this] { sample(); }, "PSC sound");
+        }
+    }
+    // a seen event at the sample that will end this frame, when frames are counted
+    void markFrameEnd() {
+        if (frameMark_ || !((comCtl_ >> kFrameInterruptEnable) & 1u) || size_ == 0) return;
+        // the same sums sample() makes, so the very tick
+        double at = nextAt_;
+        for (uint32_t n = frameSamples_ + 1u; n < size_; ++n) at += period_;
+        const Tick when = Tick(at);
+        const Tick now = scheduler_->now();
+        frameMark_ = scheduler_->scheduleAfter(when > now ? when - now : 0,
+                                               [this] { frameMark_ = 0; }, "PSC frame");
+    }
+    void dropFrameMark() {
+        if (frameMark_) scheduler_->cancel(frameMark_);
+        frameMark_ = 0;
     }
     void sample() {
         event_ = 0;
+        // a frame's last sample: the next frame gets its own mark
+        if (!eventQuiet_) dropFrameMark();
         lastSampleAt_ = scheduler_->now();
         int16_t left = 0, right = 0;
         if (playing_ && read_) {
@@ -250,6 +292,8 @@ private:
     double nextAt_ = 0;
     Tick lastSampleAt_ = 0;
     Scheduler::Handle event_ = 0;
+    bool eventQuiet_ = false;
+    Scheduler::Handle frameMark_ = 0;
 };
 
 // a psc dma channel: control word and two register sets

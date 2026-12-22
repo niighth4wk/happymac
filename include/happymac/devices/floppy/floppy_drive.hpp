@@ -140,6 +140,7 @@ public:
         diskInserted_ = true;
         switched_ = true;
         writeProtected_ = writeProtected;
+        if (mediumObserver_) mediumObserver_();
     }
     void insert(GcrDisk disk, bool writeProtected) {
         mfm_.reset();
@@ -154,6 +155,7 @@ public:
         nibbleSide_ = side_;
         serial_ = 0;
         revolutionTick_ = 0;
+        if (mediumObserver_) mediumObserver_();
     }
     // a 720k or 1.44 mb disk
     void insert(MfmDisk disk, bool writeProtected) {
@@ -169,6 +171,7 @@ public:
         nibbleSide_ = side_;
         serial_ = 0;
         revolutionTick_ = 0;
+        if (mediumObserver_) mediumObserver_();
     }
 
     // a twiggy disk turns this into a twiggy drive
@@ -178,6 +181,7 @@ public:
         diskInserted_ = true;
         switched_ = true;
         writeProtected_ = writeProtected;
+        if (mediumObserver_) mediumObserver_();
     }
     void fitTwiggy() {
         if (twiggy_) return;
@@ -197,6 +201,7 @@ public:
             twiggy_->removeMedium();
             diskInserted_ = false;
             switched_ = true;
+            if (mediumObserver_) mediumObserver_();
             return;
         }
         if (disk_ && disk_->dirty()) disk_->flush();
@@ -205,6 +210,7 @@ public:
         switched_ = true;
         disk_.reset();
         mfm_.reset();
+        if (mediumObserver_) mediumObserver_();
     }
 
     bool hasMedium() const {
@@ -260,6 +266,11 @@ public:
     void setEjectObserver(std::function<void()> f) {
         ejectObserver_ = std::move(f);
     }
+    // a disk went in or came out, for a controller that watches the sense line
+    void setMediumObserver(std::function<void()> f) { mediumObserver_ = std::move(f); }
+    // ticks until the sense line at this address may next change of itself;
+    // 0 when only a command or a disk changes it
+    Tick untilSenseMayChange(unsigned registerAddress, Hertz masterRate) const;
     // the head was stepped back to track 0
     void setRecalibrateObserver(std::function<void(unsigned from)> f) {
         recalibrateObserver_ = std::move(f);
@@ -439,6 +450,7 @@ private:
     Tick revolutionTick_ = 0;
 
     std::function<void()> ejectObserver_;
+    std::function<void()> mediumObserver_;
     std::function<void(unsigned)> recalibrateObserver_;
     std::unique_ptr<TwiggyDrive> twiggy_;
     unsigned seekBegan_ = 0;

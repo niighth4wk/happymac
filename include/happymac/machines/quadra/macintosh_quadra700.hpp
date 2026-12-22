@@ -745,6 +745,12 @@ private:
             }
         };
         caboose_.setPins(pins);
+        // a pin caboose reads changing first rewinds its run-ahead
+        cabooseSupply_.observe([this](bool) { caboose_.inputChanged(); });
+        for (Signal* line : {&keyboardPowerLine_, &cabooseResetLine_, &viaFullLine_, &sysSessionLine_,
+                             &shiftClockLine_, &shiftDataLine_})
+            line->observe([this](bool) { caboose_.inputChanged(); });
+        caboose_.setRunAhead(true);
         xcvrSessionDriver_ = xcvrSessionLine_.addDriver();
         shiftClockDriver_ = shiftClockLine_.addDriver();
         shiftDataDriver_ = shiftDataLine_.addDriver();
@@ -1042,6 +1048,8 @@ public:
     // no clock chip: caboose keeps the time and pram
     RealTimeClock& clockChip() = delete;
     Egret& egret() { return cabooseChip(); }
+    // caboose runs ahead between its port writes (exact); off to compare against
+    void setMicrocontrollerRunAhead(bool on) { cabooseChip().setRunAhead(on); }
     // the clock as caboose keeps it now, where restoreBattery puts it
     uint32_t batterySeconds() { return cabooseSeconds(); }
     // what the battery kept, applied when caboose releases /RESET

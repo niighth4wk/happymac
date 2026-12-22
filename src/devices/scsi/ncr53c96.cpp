@@ -3,6 +3,8 @@
 
 #include "happymac/devices/scsi/ncr53c96.hpp"
 
+#include <cstdio>
+
 namespace happymac {
 
 namespace {
@@ -62,6 +64,7 @@ void Ncr53c96::resetChip() {
     terminalCount_ = false;
     config1_ &= 0x07u;
     config2_ = config3_ = 0;
+    idLatched_ = false;
     syncOffset_ = 0;
     clockFactor_ = 2;
     test_ = 0;
@@ -107,8 +110,12 @@ void Ncr53c96::access(BusCycle& c, Address deviceAddress) {
 
 void Ncr53c96::writeRegister(unsigned reg, uint8_t v) {
     switch (reg) {
-        case kCountLow: countLoad_ = uint16_t((countLoad_ & 0xFF00u) | v); break;
-        case kCountHigh: countLoad_ = uint16_t((countLoad_ & 0x00FFu) | (v << 8)); break;
+        case kCountLow: countLoad_ = (countLoad_ & ~0xFFu) | v; break;
+        case kCountHigh: countLoad_ = (countLoad_ & ~0xFF00u) | (uint32_t(v) << 8); break;
+        case kCountTop:
+            // "only enabled when the Features Enable bit is set" (53CF94/96-2 manual, register 0Eh)
+            if (wideCount()) countLoad_ = (countLoad_ & 0xFFFFu) | (uint32_t(v) << 16);
+            break;
         case kFifo:
             if (!fifoPush(v)) latchedStatus_ |= kStatusGrossError;   // "The top of the FIFO is overwritten"
             advance();
@@ -172,6 +179,9 @@ uint8_t Ncr53c96::readRegister(unsigned reg) {
         case kConfig1: return config1_;
         case kConfig2: return config2_;
         case kConfig3: return config3_;
+        case kCountTop:
+            if (!wideCount()) return 0;   // "NCR reserved" on the 53C96; disabled on the 53CF96
+            return idLatched_ ? chipId_ : uint8_t(counter_ >> 16);
         default: return 0;   // "NCR reserved"
     }
 }
@@ -183,11 +193,35 @@ bool Ncr53c96::fifoPush(uint8_t v) {
 }
 
 uint8_t Ncr53c96::fifoPop() {
-    // empty: the bottom register
-    if (fifo_.empty()) return 0;
+    // empty: the bottom register, which keeps the last byte through it
+    if (fifo_.empty()) return bottom_;
     const uint8_t v = fifo_.front();
     fifo_.pop_front();
+    bottom_ = v;
     return v;
+}
+
+// --- instruments ---
+
+std::string Ncr53c96::describe() const {
+    static const char* const kSteps[] = {"idle", "selecting", "select message", "select command",
+                                         "transfer", "complete status", "complete message", "accepting"};
+    char text[320];
+    std::snprintf(text, sizeof text,
+                  "%s: %s, %s, running $%02X, phase %u (initial %u), fifo %u, counter %u, dma %s%s, "
+                  "int %s, stacked %u, pending %u, messages left %u, interlock %s, send wake %s, "
+                  "send at +%lld ticks; bus %s%s%s%s%s data $%02X",
+                  name_.c_str(), kSteps[unsigned(step_)],
+                  mode_ == Mode::Initiator ? "initiator" : "disconnected", unsigned(running_),
+                  busPhase(), initialPhase_, unsigned(fifo_.size()), unsigned(counter_),
+                  dmaActive_ ? "on" : "off", dmaReceiving_ ? " (draining)" : "",
+                  interruptActive_ ? "up" : "down", unsigned(stacked_.size()),
+                  unsigned(pendingCommands_.size()), messagesLeft_, ackInterlock_ ? "on" : "off",
+                  sendWakeSet_ ? "set" : "clear",
+                  scheduler_ ? (long long)nextSendAt_ - (long long)scheduler_->now() : 0LL,
+                  bus_.bsy() ? "BSY " : "", bus_.sel() ? "SEL " : "", bus_.req() ? "REQ " : "",
+                  bus_.ack() ? "ACK " : "", bus_.atn() ? "ATN " : "", unsigned(bus_.data()));
+    return text;
 }
 
 // --- dma ---
@@ -294,10 +328,13 @@ void Ncr53c96::startCommand(uint8_t value) {
     dmaReceiving_ = false;
     const uint8_t code = value & 0x7Fu;
     const bool dma = (value & kCommandDma) != 0;
-    // dma commands load the counter; 0 is 65536
+    // dma commands load the counter; 0 is 65536, or 16M on the 53CF94 with features on
     if (dma) {
-        counter_ = countLoad_ ? countLoad_ : 0x10000u;
+        const uint32_t load = countLoad_ & (wideCount() ? 0xFFFFFFu : 0xFFFFu);
+        counter_ = load ? load : (wideCount() ? 0x1000000u : 0x10000u);
         terminalCount_ = false;
+        // the 53CF94 shows its id after a dma nop with features on (HALc96HWInit.a)
+        idLatched_ = wideCount() && (value & 0x7Fu) == kNop;
     }
     switch (code) {
         case kNop: return;
@@ -489,7 +526,9 @@ void Ncr53c96::advance() {
                     progressed = true;
                     break;
                 }
-                if (fifo_.empty()) break;
+                // an empty fifo does not end the sequence, only the target's
+                // phase does; without dma the bottom register goes out
+                if (fifo_.empty() && dmaActive_) break;   // the dma's to deliver
                 if (!sendTimeReached()) break;
                 if (handshakeOut(fifoPop())) {
                     sequenceStep_ = 3;

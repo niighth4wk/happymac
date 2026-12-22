@@ -153,6 +153,8 @@ std::optional<GcrDisk> GcrDisk::load(std::string name, const std::string& path) 
 
     // a moof starts with its signature
     if (moof::isMoof(file)) return loadMoof(std::move(name), path, std::move(file));
+    // the image may be a macbinary file's data fork
+    std::optional<macbinary::Wrapper> wrapper = macbinary::unwrap(file);
 
     // 800 sectors a side: 409600 or 819200 bytes
     const size_t oneSide = size_t(sectorsPerSide()) * kSectorSize;
@@ -209,6 +211,7 @@ std::optional<GcrDisk> GcrDisk::load(std::string name, const std::string& path) 
     disk.containerName_ = std::move(containerName);
     disk.diskCopyFormat_ = format;
     disk.diskCopyEncoding_ = encoding;
+    disk.macBinary_ = std::move(wrapper);
     return disk;
 }
 
@@ -441,9 +444,10 @@ std::optional<GcrDisk::FlushResult> GcrDisk::flush() {
     } else {
         out = image_;
     }
+    if (macBinary_) out = macbinary::wrap(*macBinary_, out);
 
     // a moof's length follows its tracks
-    FILE* f = openFile(path_, container_ == Container::Moof ? "wb" : "r+b");
+    FILE* f = openFile(path_, container_ == Container::Moof || macBinary_ ? "wb" : "r+b");
     if (!f) return std::nullopt;
     const size_t wrote = std::fwrite(out.data(), 1, out.size(), f);
     std::fclose(f);

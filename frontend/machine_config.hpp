@@ -135,6 +135,16 @@ inline constexpr ModelListing kModelListings[] = {
     {MachineKind::MacintoshIIvi,   "Macintosh II family",  "1992"},
     // 1992: as the iivx, the same rom; a performa, not a macintosh ii (the user)
     {MachineKind::MacintoshPerforma600, "Macintosh Performa family", "1992"},
+    // 1994: the DN; the first powerpc line
+    {MachineKind::PowerMacintosh6100, "Power Macintosh family", "1994"},
+    // 1994: the DN; the 7100 and 8100 came out with the 6100
+    {MachineKind::PowerMacintosh7100, "Power Macintosh family", "1994"},
+    {MachineKind::PowerMacintosh8100, "Power Macintosh family", "1994"},
+    // the enhanced models: the DN gives "October-January, 1994-95"; the years per model from the user
+    {MachineKind::PowerMacintosh6100_66, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh7100_80, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh8100_100, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh8100_110, "Power Macintosh family", "1994"},
     // other: the twiggy prototype, never sold; 1983, from the user
     {MachineKind::MacintoshTwiggy, "Other", "1983"},
     // the macintosh tv, its own line; 1993, from the user
@@ -184,6 +194,13 @@ inline const char* cudaFirmware(MachineKind kind) {
     case MachineKind::MacintoshLC520:
     case MachineKind::MacintoshColorClassicII:
     case MachineKind::MacintoshTV:
+    case MachineKind::PowerMacintosh6100:
+    case MachineKind::PowerMacintosh7100:
+    case MachineKind::PowerMacintosh8100:
+    case MachineKind::PowerMacintosh6100_66:
+    case MachineKind::PowerMacintosh7100_80:
+    case MachineKind::PowerMacintosh8100_100:
+    case MachineKind::PowerMacintosh8100_110:
         return "341S0788, Cuda 2.37";
     default:
         return nullptr;
@@ -250,7 +267,8 @@ struct MachineConfig {
     QString name;
 
     // --- machine ---
-    QString model = QStringLiteral("plus");
+    static constexpr const char* kDefaultModel = "plus";
+    QString model = QString::fromLatin1(kDefaultModel);
     QString rom;  // the machine's rom image; required to start
     QString declarationRom;  // the video card's rom, where video is not on the board
     // nubus slot -> the declaration rom of the video card there
@@ -275,6 +293,7 @@ struct MachineConfig {
     unsigned long long ramBytes = 0;  // 0: the model's default
     bool fpuCard = false;  // an MC68882 card, where offered
     bool parity = false;   // the parity chip and 9-bit simms, where offered
+    bool cacheSimm = false; // the l2 cache simm, where offered
     bool pagedMmu = false; // an MC68851 in the ii's amu socket
     // the clock: from the host at each start, or kept as its offset from it
     bool clockFromHost = true;
@@ -362,6 +381,7 @@ struct MachineConfig {
     bool debugLogging = false;
     bool consoleOnStart = false;
     bool closeOnShutDown = true;  // where the machine switches itself off
+    bool modemPortDebugger = true;  // the console's debugger host on the modem port
     // the window: its scale (1x to 5x in half steps) and filter
     double viewScale = 1.0;
     bool viewSmooth = true;  // linear unless chosen otherwise
@@ -380,6 +400,8 @@ struct MachineConfig {
     bool fasterProcessor = false;
     // the faster processor's multiplier
     unsigned processorMultiplier = 2;
+    // the faster processor's translated blocks (a powerpc machine's); they change no result
+    bool translatedBlocks = true;
     static constexpr unsigned kMinProcessorMultiplier = 2;
     static constexpr unsigned kMaxProcessorMultiplier = 16;
     unsigned effectiveProcessorMultiplier() const {
@@ -419,7 +441,7 @@ struct MachineConfig {
 
     const MachineProfile& profile() const {
         const MachineProfile* p = happymac::profileForId(model.toStdString());
-        return p ? *p : happymac::profileFor(MachineKind::MacintoshPlus);
+        return p ? *p : *happymac::profileForId(kDefaultModel);
     }
 
     // the battery: one parameter ram file per machine (IM II, the valid byte)
@@ -547,7 +569,7 @@ struct MachineConfig {
         }
         QSettings s(iniPath(), QSettings::IniFormat);
         name = s.value("Machine/name", QFileInfo(folder).fileName()).toString();
-        model = s.value("Machine/model", "plus").toString();
+        model = s.value("Machine/model", kDefaultModel).toString();
         rom = s.value("Machine/rom").toString();
         declarationRom = s.value("Machine/declarationRom").toString();
         slotCards.clear();
@@ -568,6 +590,7 @@ struct MachineConfig {
         ramBytes = s.value("Machine/ramBytes", 0).toULongLong();
         fpuCard = s.value("Machine/fpuCard", false).toBool();
         parity = s.value("Machine/parity", false).toBool();
+        cacheSimm = s.value("Machine/cacheSimm", profile().cacheSimmStandard).toBool();
         pagedMmu = s.value("Machine/pmmu", false).toBool();
         clockFromHost = s.value("Machine/clockFromHost", true).toBool();
         clockOffset = s.value("Machine/clockOffset", 0).toLongLong();
@@ -637,6 +660,7 @@ struct MachineConfig {
         debugLogging = s.value("Extra/debugLogging", false).toBool();
         consoleOnStart = s.value("Extra/consoleOnStart", false).toBool();
         closeOnShutDown = s.value("Extra/closeOnShutDown", true).toBool();
+        modemPortDebugger = s.value("Extra/modemPortDebugger", true).toBool();
         // a half step from 1x to 5x; anything else is 1x
         viewScale = s.value("View/scale", 1.0).toDouble();
         if (!(viewScale >= 1.0 && viewScale <= 5.0) || viewScale * 2 != int(viewScale * 2))
@@ -658,6 +682,7 @@ struct MachineConfig {
         processorMultiplier = std::clamp(
             s.value("Experimental/processorMultiplier", processorMultiplier).toUInt(),
             kMinProcessorMultiplier, kMaxProcessorMultiplier);
+        translatedBlocks = s.value("Experimental/translatedBlocks", true).toBool();
         return true;
     }
 
@@ -720,6 +745,7 @@ struct MachineConfig {
         s.setValue("Machine/ramBytes", ramBytes);
         s.setValue("Machine/fpuCard", fpuCard);
         s.setValue("Machine/parity", parity);
+        s.setValue("Machine/cacheSimm", cacheSimm);
         s.setValue("Machine/pmmu", pagedMmu);
         s.setValue("Machine/clockFromHost", clockFromHost);
         s.setValue("Machine/clockOffset", clockOffset);
@@ -781,6 +807,7 @@ struct MachineConfig {
         s.setValue("Extra/debugLogging", debugLogging);
         s.setValue("Extra/consoleOnStart", consoleOnStart);
         s.setValue("Extra/closeOnShutDown", closeOnShutDown);
+        s.setValue("Extra/modemPortDebugger", modemPortDebugger);
         s.setValue("View/scale", viewScale);
         s.setValue("View/smooth", viewSmooth);
         if (screenshotFolder.isEmpty()) s.remove("Extra/screenshotFolder");
@@ -794,6 +821,7 @@ struct MachineConfig {
         s.setValue("Experimental/displayCardExternal", displayCardExternal);
         s.setValue("Experimental/fasterProcessor", fasterProcessor);
         s.setValue("Experimental/processorMultiplier", processorMultiplier);
+        s.setValue("Experimental/translatedBlocks", translatedBlocks);
         s.sync();
         if (s.status() != QSettings::NoError) {
             if (why) *why = QString("could not write %1").arg(iniPath());
@@ -839,6 +867,7 @@ struct MachineConfig {
                scsiCable != before.scsiCable ||
                effectiveRam() != before.effectiveRam() ||
                parity != before.parity ||
+               cacheSimm != before.cacheSimm ||
                pagedMmu != before.pagedMmu ||
                fpuCard != before.fpuCard ||
                lc040 != before.lc040 ||

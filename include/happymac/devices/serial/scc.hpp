@@ -105,6 +105,7 @@ public:
 
     // WR15, external/status sources
     enum ExternalStatusEnable : uint8_t {
+        kWr15Wr7PrimeEnable = 1u << 0,  ///< the escc: wr7 writes reach wr7' (Am79C950 3.6.4.2)
         kWr15ZeroCountEnable = 1u << 1,
         kWr15DcdEnable = 1u << 3,     ///< "Bit 3: DCD Interrupt Enable"
         kWr15SyncHuntEnable = 1u << 4,
@@ -157,6 +158,15 @@ public:
     // /W//REQ: driven in request mode, open-drain in wait mode (2.5)
     void attachWaitRequest(Channel channel, Signal& line);
 
+    // --- the line ---
+    // each asynchronous character as it leaves TxD
+    using CharacterSent = std::function<void(Channel, uint8_t)>;
+    void onCharacterSent(CharacterSent f) { characterSent_ = std::move(f); }
+    // a character complete at RxD, its stop bit seen
+    void characterArrived(Channel c, uint8_t character);
+    // one asynchronous character's time at the receiver's settings; 0 without a clock
+    Tick characterTicks(Channel c) const;
+
     // --- inspection ---------------------------------------------------------
     uint8_t writeRegister(Channel c, unsigned n) const;
 
@@ -178,12 +188,34 @@ public:
     using AccessHook = std::function<void(Channel, bool write, unsigned reg, uint8_t)>;
     void onRegisterAccess(AccessHook h) { hook_ = std::move(h); }
 
+    // --- curio's escc (Am79C950 3.3.6, 3.6.7) ---
+    // ENRA/ENRB bits; 7-4 reserved, read as 0
+    enum Enhancement : uint8_t {
+        kEnrLocalTalk = 1u << 0,      ///< LTEN
+        kEnrExtendedFifo = 1u << 1,   ///< EFEN
+        kEnrRxThreshold4 = 1u << 2,   ///< RXT4
+        kEnrTxThreshold4 = 1u << 3,   ///< TXT4
+        kEnrImplemented = 0x0F,
+    };
+    // the E/N# pin on the address line above A/B and D/C
+    void enableExtendedAddress() { extendedAddress_ = true; }
+    uint8_t enhancementRegister(Channel c) const { return port_[c].enr; }
+    /// the transmitter is sending something other than an idle line
+    bool lineBusy(Channel c) const { return port_[c].slot != Slot::Idle; }
+    uint8_t writeRegister7Prime(Channel c) const { return port_[c].wr7Prime; }
+    // REQA#/REQB#, "Transmit Request ... for a DMA controller": low while the
+    // transmit buffer has room (Am79C950 3.3.4.1, 3.6.7.1); driven as a level
+    void attachTransmitRequest(Channel channel, Signal& line);
+    // a part of the chip reached that is not modelled; the machine stops
+    void onNotBuilt(std::function<void(const std::string&)> f) { notBuilt_ = std::move(f); }
+
 private:
     // three-byte receive fifo (2.4.7)
     static constexpr unsigned kRxFifoDepth = 3;
 
     // what the shift register is sending
-    enum class Slot { Idle, Data, Crc, Flag, Abort };
+    // Opening and Closing: curio's localtalk sync pulse and flags, closing abort
+    enum class Slot { Idle, Data, Crc, Flag, Abort, Opening, Closing };
 
     struct Port {
         uint8_t wr[16] = {};
@@ -196,6 +228,8 @@ private:
         uint8_t reportedExternal = 0;  ///< the external bits last seen
         Signal* dcdLine = nullptr;
         Signal* waitRequestLine = nullptr;
+        Signal* transmitRequestLine = nullptr;
+        int transmitRequestDriver = 0;
         int waitRequestDriver = 0;
 
         // --- the transmitter ---
@@ -208,6 +242,8 @@ private:
         uint8_t shiftCharacter = 0;
         Slot slot = Slot::Idle;
         bool inFrame = false;          ///< SDLC: data has gone out since the last flag
+        bool closingFlag = false;      ///< the flag after a crc or abort
+        bool localTalkFrame = false;   ///< curio: a localtalk frame from its opening to its abort
         uint16_t txCrc = 0;
         unsigned onesRun = 0;          ///< consecutive 1s, for zero insertion
         Tick idleAnchor = 0;  // sdlc: a character boundary of the idle line
@@ -228,10 +264,14 @@ private:
         double brgLoadedAt = 0.0;      // tick of the last time-constant load
         unsigned brgLoaded = 0;        // the time constant counting now
         uint64_t brgGeneration = 0;
+        uint8_t enr = 0;               ///< curio: ENRA/ENRB, cleared by either reset
+        uint8_t wr7Prime = 0;          ///< curio: the escc's sdlc enhancements, stored only
     };
 
     void writeControl(Channel c, uint8_t value);
     uint8_t readControl(Channel c);
+    void enhancedAccess(BusCycle& cycle, Channel c, bool dataPort);
+    void notBuilt(const std::string& what) { if (notBuilt_) notBuilt_(what); }
     void applyCommand(Channel c, uint8_t value);
     void channelReset(Channel c);
     void resetPort(Port& p);
@@ -279,6 +319,9 @@ private:
     double pclkHz_ = 0.0;
     double rtxcHz_[2] = {0.0, 0.0};
     AccessHook hook_;
+    CharacterSent characterSent_;
+    bool extendedAddress_ = false;
+    std::function<void(const std::string&)> notBuilt_;
 };
 
 }  // namespace happymac

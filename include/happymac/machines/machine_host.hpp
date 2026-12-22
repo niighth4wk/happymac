@@ -16,6 +16,7 @@
 #include "happymac/cpu/m68k/m68000.hpp"
 #include "happymac/devices/sound/apple_sound_chip.hpp"
 #include "happymac/devices/sound/classic_sound.hpp"
+#include "happymac/devices/adb/egret.hpp"
 #include "happymac/devices/ide/ata_disk.hpp"
 #include "happymac/devices/video/classic_video.hpp"
 #include "happymac/devices/sound/dfac2.hpp"
@@ -23,6 +24,9 @@
 #include "happymac/devices/system/real_time_clock.hpp"
 #include "happymac/devices/scsi/scsi_bus.hpp"
 #include "happymac/devices/scsi/scsi_disk.hpp"
+#include "happymac/devices/scsi/scsi_cdrom.hpp"
+#include "happymac/devices/serial/scc.hpp"
+#include "happymac/devices/expansion/display_card.hpp"
 #include "happymac/devices/expansion/nubus_slots.hpp"
 #include "happymac/devices/network/sonic.hpp"
 #include "happymac/devices/system/via.hpp"
@@ -64,7 +68,17 @@ public:
     virtual const MachineProfile& profile() const = 0;
 
     virtual Machine& machine() = 0;
-    virtual M68000& cpu() = 0;
+    // the 68000-family processor; null on a powerpc machine
+    virtual M68000* m68k() { return nullptr; }
+    // for 68k tools only: a powerpc machine has none
+    M68000& cpu() { return *m68k(); }
+    // the processor's state, whichever processor it is
+    virtual bool processorHalted() = 0;
+    virtual uint32_t processorPc() = 0;
+    // why a halted machine stopped, when not a double bus fault
+    virtual std::string stopReason() { return {}; }
+    // a logical address as the processor would read it, touching nothing; false where unmapped
+    virtual bool peekLogical(uint32_t, unsigned, uint32_t&) { return false; }
 
     // --- running ---
     // called after each instruction with the supply's state; true stops the run
@@ -83,8 +97,15 @@ public:
     // a 16-bit stereo codec's rate, or 0, and where its samples go
     virtual double codecSampleRate() { return 0; }
     virtual void onCodecSample(std::function<void(int16_t, int16_t)>) {}
+    // a board whose codec takes the internal cd drive's line out; false if none
+    virtual bool attachCdAudio(const ScsiCdRom&) { return false; }
+    // a source in a codec's sound input jack, a level in [-1, 1] each codec frame;
+    // null unplugs; false where no codec jack is modelled (the asc's is soundChip())
+    virtual bool plugSoundInput(std::function<double()>) { return false; }
     // the second via, for bring-up counters
     virtual Via* secondVia() { return nullptr; }
+    // the scc whose channel a is the modem port, or null
+    virtual Scc* serialController() { return nullptr; }
     // adb commands issued, or 0 without adb
     virtual unsigned adbCommands() { return 0; }
     // how often each adb command byte was issued
@@ -116,6 +137,8 @@ public:
     virtual unsigned slotCardSlot(size_t) { return 0; }
     // whether the i-th is the happymac display card (experimental)
     virtual bool slotCardIsDisplayCard(size_t) { return false; }
+    // the i-th card's display card, for an instrument; null otherwise
+    virtual HappyMacDisplayCard* slotDisplayCard(size_t) { return nullptr; }
     virtual DisplayFrame slotCardDisplay(size_t) { return DisplayFrame{}; }
     virtual unsigned long long slotCardFrameCount(size_t) { return 0; }
     // the rtc chip, or null where the clock is a power manager's
@@ -131,10 +154,18 @@ public:
     virtual void fitFpuCard(bool) {}
     // the parity option, where the profile offers it; before power-on
     virtual void fitParityOption(bool) {}
+    // fit or remove the l2 cache simm where the profile offers one
+    virtual void fitCacheSimm(bool) {}
     // an MC68851 pmmu, where the profile offers it; before power-on
     virtual void fitPagedMmu(bool) {}
     // headphones in the sound out jack, where the machine is modelled with one
     virtual void plugHeadphones(bool) {}
+    // the faster processor's translated blocks, where it has them (they change no result)
+    virtual void setTranslatedBlocks(bool) {}
+    // a microcontroller running ahead of the board between its port writes, exactly; off to compare
+    virtual void setMicrocontrollerRunAhead(bool) {}
+    // the machine's Egret or Cuda, for instruments; none without one
+    virtual Egret* egretChip() { return nullptr; }
     // an MC68LC040 in place of the MC68040, where offered
     virtual void fitMc68Lc040(bool) {}
     // build with or without ethernet, where optional; before power-on

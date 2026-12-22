@@ -7,6 +7,7 @@
 #include "happymac/devices/expansion/lc_ethernet_card.hpp"
 #include "happymac/devices/network/host_router.hpp"
 #include "happymac/devices/sound/cd_bay_audio.hpp"
+#include "happymac/devices/serial/nub_host.hpp"
 #include <vector>
 #include <QActionGroup>
 #include <QDialog>
@@ -38,6 +39,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QLockFile>
 #include <QSignalBlocker>
 #include <QImage>
 #include <QMainWindow>
@@ -50,6 +52,7 @@
 #include <QPaintEvent>
 #include <QStyleFactory>
 #include <QRandomGenerator>
+#include <QThread>
 #include <QShowEvent>
 #include <QTimer>
 #include <QWidget>
@@ -376,7 +379,7 @@ public:
     QSize frameSize() const { return image_.size(); }
 
     // nothing to show: the notice, on #A5A5A5, no display or powered off
-    enum class Notice { NoDisplay, PoweredOff };
+    enum class Notice { NoDisplay, PoweredOff, Welcome };
     void clear(Notice notice = Notice::NoDisplay) {
         image_.fill(0);
         blank_ = true;
@@ -418,10 +421,10 @@ public:
         captured_ = captured;
         if (captured_) {
             setCursor(Qt::BlankCursor);
-            grabMouse();
+            if (hostMovesPointer()) grabMouse();
             recentre();
         } else {
-            releaseMouse();
+            if (hostMovesPointer()) releaseMouse();
             unsetCursor();
         }
         haveLast_ = false;
@@ -486,7 +489,10 @@ protected:
             painter.fillRect(rect(), kBlankBackground);
             static const QImage noDisplay(":/messages/warning_1.png");
             static const QImage poweredOff(":/messages/warning_2.png");
-            const QImage& notice = notice_ == Notice::PoweredOff ? poweredOff : noDisplay;
+            static const QImage welcome(":/messages/welcome.png");
+            const QImage& notice = notice_ == Notice::PoweredOff ? poweredOff
+                                   : notice_ == Notice::Welcome  ? welcome
+                                                                 : noDisplay;
             if (notice.isNull()) return;
             const double factor =
                 stretch_ ? double(std::max(1, std::min(width() / notice.width(),
@@ -517,8 +523,13 @@ private:
     }
 
     QPoint centre() const { return QPoint(width() / 2, height() / 2); }
+    // wayland lets no program move or grab the pointer: motion counts only over the window
+    static bool hostMovesPointer() {
+        return !QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+    }
+
     void recentre() {
-        QCursor::setPos(mapToGlobal(centre()));
+        if (hostMovesPointer()) QCursor::setPos(mapToGlobal(centre()));
         // where the host put it, which a fractional dpi can round
         last_ = QPointF(mapFromGlobal(QCursor::pos()));
         haveLast_ = true;
@@ -761,6 +772,12 @@ public:
         // the experimental switches are in the settings window
 
         tools->addSeparator();
+        // the faster processor switched while the machine runs: the settings give the
+        // speed it starts at, so a rom that times its processor can see its own
+        auto* experimental = tools->addMenu("&Experimental");
+        fasterAction_ = experimental->addAction("Use a &faster processor");
+        fasterAction_->setCheckable(true);
+        connect(fasterAction_, &QAction::toggled, this, [this](bool on) { switchFasterProcessor(on); });
         auto* shot = tools->addAction("Take &Screenshot...");
         shot->setShortcut(QKeySequence("Ctrl+S"));
         connect(shot, &QAction::triggered, this, &MainWindow::takeScreenshot);
@@ -788,7 +805,8 @@ public:
         insertConfiguredFloppy();
         updateActions();
 
-        // the window is the display plus the menu bar
+        // the window is the display plus the menu bar, and is not maximised
+        setWindowFlag(Qt::WindowMaximizeButtonHint, false);
         fitWindow();
 
         // a machine with a rom starts running
@@ -908,6 +926,18 @@ private:
         QMainWindow::focusOutEvent(event);
     }
 
+    // a fixed size, which not every window manager takes to forbid maximising
+    void changeEvent(QEvent* event) override {
+        QMainWindow::changeEvent(event);
+        if (event->type() == QEvent::WindowStateChange && isMaximized() && !isFullScreen())
+            QTimer::singleShot(0, this, [this] {
+                if (!isMaximized()) return;
+                showNormal();
+                // fitted again once the window manager has restored it
+                QTimer::singleShot(0, this, [this] { if (!isFullScreen()) fitWindow(); });
+            });
+    }
+
     // the bars take their real height when first shown (a taller system font)
     void showEvent(QShowEvent* event) override {
         QMainWindow::showEvent(event);
@@ -972,7 +1002,12 @@ private:
     }
 
     void updateInputStatus() {
-        if (mac_ && mac_->cpu().state().halted) {
+        if (mac_ && mac_->processorHalted()) {
+            const std::string why = mac_->stopReason();
+            if (!why.empty()) {
+                inputStatus_->setText(QString("The machine has stopped: %1").arg(QString::fromStdString(why)));
+                return;
+            }
             // one ending per halt, chosen at random
             static constexpr const char* kHaltEndings[] = {
                 "have you tried turning it off and on again?",
@@ -1016,6 +1051,17 @@ private:
 
     void applyMute() {
         speaker_.setMuted((muteAction_ && muteAction_->isChecked()) || config_.turbo);
+    }
+
+    void switchFasterProcessor(bool on) {
+        const unsigned m = on ? std::max(config_.processorMultiplier, MachineConfig::kMinProcessorMultiplier) : 1u;
+        if (!mac_ || processorPace_.multiplier() == m) return;
+        processorPace_.setMultiplier(m);
+        experimental_.fasterProcessor = on;
+        updateTitle();
+        speedTimer_.invalidate();
+        Log::info("experimental", on ? QString("Faster processor on: %1x").arg(m).toStdString()
+                                     : std::string("Faster processor off: the machine's own speed"));
     }
 
     void updateTitle() {
@@ -1096,7 +1142,7 @@ private:
     void chooseDisk() {
         const QString path = whileMachineRuns([&] { return QFileDialog::getOpenFileName(
             this, "Attach a hard disk image", lastDirectory("disk"),
-            "Hard disk images (*.img *.dsk *.image *.hda *.vhd);;All files (*)"); });
+            "Hard disk images (*.img *.dsk *.image *.hda *.vhd *.bin);;All files (*)"); });
         if (path.isEmpty()) return;
         rememberDirectory("disk", path);
         attachDisk(path);
@@ -1264,7 +1310,7 @@ private:
         if (!driveAt(i)) return;
         const QString path = whileMachineRuns([&] { return QFileDialog::getOpenFileName(
             this, "Insert a floppy disk image", lastDirectory("floppy"),
-            "Floppy images (*.img *.dsk *.image *.dc42 *.moof);;All files (*)"); });
+            "Floppy images (*.img *.dsk *.image *.dc42 *.moof *.bin);;All files (*)"); });
         if (path.isEmpty()) return;
         rememberDirectory("floppy", path);
         insertFloppy(i, path, true);
@@ -1472,7 +1518,7 @@ private:
     void insertBayIdeModule() {
         const QString path = whileMachineRuns([&] { return QFileDialog::getOpenFileName(
             this, "Choose the disk image for the IDE module", QFileInfo(bayPath_).absolutePath(),
-            "Disk images (*.img *.dsk *.hda *.image *.dmg *.toast *.iso);;All files (*)"); });
+            "Disk images (*.img *.dsk *.hda *.image *.dmg *.toast *.iso *.bin);;All files (*)"); });
         if (path.isEmpty() || !mac_) return;
         std::string why;
         auto image = DiskImage::load(path.toStdString(), &why);
@@ -1775,6 +1821,12 @@ private:
     static constexpr unsigned kParameterRamFileSize =
         RealTimeClock::kParameterRamSize + RealTimeClock::kExtendedBytes;
 
+    // the host's microphone in a codec's sound input jack (the machine thread reads it)
+    void plugCodecMicrophone() {
+        if (!mac_) return;
+        mac_->plugSoundInput([this] { return (int(microphone_.sample()) - 0x80) / 128.0; });
+    }
+
     // connect the machine's loudspeaker at its own rate
     void openSpeaker() {
         // an asc at its own rate; a 16-bit codec at its starting rate
@@ -1784,6 +1836,10 @@ private:
             mac_->onCodecSample([this](int16_t left, int16_t right) {
                 speaker_.push16(int16_t((int(left) + int(right)) / 2));
             });
+            // a bay drive's line out, where the board cables it to the codec
+            for (size_t i = 0; i < cdroms_.size(); ++i)
+                if (config_.inBay(config_.cdromDrives[i]) && mac_->attachCdAudio(*cdroms_[i])) break;
+            if (microphone_.isOpen()) plugCodecMicrophone();
             return;
         }
         if (auto* asc = mac_->soundChip()) {
@@ -2050,14 +2106,19 @@ private:
             auto drive = std::make_unique<ScsiCdRom>("cdrom", unsigned(d.id));
             drive->setIdentity(d.vendor.toStdString(), d.product.toStdString());
             drive->onEjected([this, i] {
-                // the machine ejects on its own thread; the window acts on its own
-                QMetaObject::invokeMethod(this, [this, i] {
+                const auto released = [this, i] {
+                    if (i >= config_.cdromDrives.size()) return;
                     // a released disc clears the settings' disc
-                    if (i < config_.cdromDrives.size()) config_.cdromDrives[i].disc.clear();
+                    config_.cdromDrives[i].disc.clear();
                     saveConfig();
-                    Log::info("scsi", "CD-ROM: disc ejected");
+                    Log::info("scsi", "CD-ROM at ID " + std::to_string(config_.cdromDrives[i].id) +
+                                          ": disc ejected");
                     updateActions();
-                }, Qt::QueuedConnection);
+                };
+                // the window's own eject (a swap included) is handled before the next disc goes in
+                if (QThread::currentThread() == thread()) released();
+                // the machine ejects on its own thread; the window acts on its own
+                else QMetaObject::invokeMethod(this, released, Qt::QueuedConnection);
             });
             Log::info("scsi", (config_.inBay(d) ? "Internal" : "External") +
                                   std::string(" CD-ROM drive at ID ") + std::to_string(d.id));
@@ -2076,10 +2137,68 @@ private:
     }
 
     void showConsole() {
-        if (!console_) console_ = new ConsoleWindow(config_.name, this);
+        if (!console_) {
+            console_ = new ConsoleWindow(config_.name, this);
+            console_->setDebuggerConnected(nubHost_ != nullptr);
+            console_->setDebuggerCommand([this](const QString& c) { return debuggerCommand(c); });
+            console_->setDebuggerConnect([this](bool on) {
+                config_.modemPortDebugger = on;
+                saveConfig();
+                connectDebugger();
+            });
+        }
         console_->show();
         console_->raise();
         console_->activateWindow();
+    }
+
+    // --- the debugger host on the modem port ---
+    // the far end of the port, as a second mac running a debugger would be
+    void connectDebugger() {
+        nubHost_.reset();
+        DebugBook::instance().setStopped(false);
+        Scc* scc = mac_ ? mac_->serialController() : nullptr;
+        if (!config_.modemPortDebugger || !scc) {
+            if (console_) console_->setDebuggerConnected(false);
+            return;
+        }
+        nubHost_ = std::make_unique<NubHost>(*scc, Scc::kChannelA, mac_->machine().scheduler());
+        // the host's callbacks come on the machine's thread; each line goes
+        // to the log and to the debugger view alike
+        nubHost_->onText([](const std::string& s) { debuggerLine(s); });
+        nubHost_->onNote([](const std::string& s) {
+            debuggerLine("host: " + s);
+            if (s == "resumed") DebugBook::post([] { DebugBook::instance().setStopped(false); });
+        });
+        QPointer<MainWindow> self(this);
+        nubHost_->onStopped([self] {
+            debuggerLine("host: machine stopped");
+            DebugBook::post([self] {
+                if (!self) return;
+                self->showConsole();
+                DebugBook::instance().setStopped(true);
+            });
+        });
+        if (console_) console_->setDebuggerConnected(true);
+    }
+
+    // "[debugger] TEXT", in the log and the debugger view
+    static void debuggerLine(const std::string& text) {
+        Log::info("debugger", text);
+        DebugBook::post([line = QString::fromStdString("[debugger] " + text)] {
+            DebugBook::instance().append(line);
+        });
+    }
+
+    // a command at the console's prompt; the gui thread holds the machine
+    QString debuggerCommand(const QString& typed) {
+        if (typed == "g") {
+            if (!nubHost_) return "No debugger is on the modem port, go to View > Debugger on the Modem Port to add one.";
+            if (!nubHost_->halted()) return "The guest is not stopped.";
+            if (!nubHost_->go()) return "A resume is already under way.";
+            return "[debugger] host: resuming";
+        }
+        return QString("Unknown command \"%1\", type \"?\" to view available commands.").arg(typed);
     }
 
     // the manager asked for settings: come forward and open them
@@ -2149,6 +2268,7 @@ private:
             mac_->setPowerAdapter(config_.powerAdapter);
             mac_->plugHeadphones(hasHeadphoneJack(profile_.kind) && config_.headphones);
             mac_->connectScsiDiskAdapter(config_.scsiDiskAdapter);
+            mac_->setTranslatedBlocks(config_.translatedBlocks);
         }
         for (auto& d : disks_)
             if (d) d->setInstantReady(config_.instantDisks);
@@ -2228,6 +2348,7 @@ private:
         screen_->setCaptured(false);
         closeCardWindows();
         scsiCable_.reset();  // before the bus and the disks it reaches
+        nubHost_.reset();  // before the scc it listens to
         mac_.reset();
         pointer_.clear();  // meant for the machine just gone
         retiredDisks_.clear();
@@ -2455,8 +2576,13 @@ private:
             microphoneAction_->setCheckable(true);
             microphoneAction_->setChecked(microphone_.isOpen());
             connect(microphoneAction_, &QAction::toggled, this, [this](bool on) {
+                // a codec's jack runs at the codec's rate; the asc's at its own
+                const double codecRate = mac_ ? mac_->codecSampleRate() : 0;
                 if (on) {
-                    if (!microphone_.open(AppleSoundChip::kSampleRate)) {
+                    const unsigned rate = codecRate > 0 ? unsigned(codecRate + 0.5) : AppleSoundChip::kSampleRate;
+                    if (microphone_.open(rate)) {
+                        plugCodecMicrophone();
+                    } else {
                         // a refused microphone: the tick comes off and the user is told
                         if (microphoneAction_) {
                             QSignalBlocker quiet(microphoneAction_);
@@ -2469,6 +2595,7 @@ private:
                     }
                 } else {
                     microphone_.close();
+                    if (mac_) mac_->plugSoundInput(nullptr);
                 }
             });
         }
@@ -2768,6 +2895,9 @@ private:
                               : "no declaration ROM for the video card, the machine may not show any picture.");
             }
         }
+        // what listens to the old machine goes before it does
+        scsiCable_.reset();
+        nubHost_.reset();
         // an experimental amount may fail here, and says so
         try {
             mac_ = createMachine(profile_.kind, *rom_, kRam, experimental_,
@@ -2859,8 +2989,10 @@ private:
         fitPanelDeclarationRom();
         connectEthernet();
         connectScsiCable();
+        connectDebugger();
         mac_->fitFpuCard(config_.fpuCard);
         mac_->fitParityOption(profile_.parityOption && config_.parity);
+        mac_->fitCacheSimm(profile_.cacheSimmOption && config_.cacheSimm);
         mac_->fitPagedMmu(profile_.pagedMmuOption && config_.pagedMmu);
         mac_->fitMc68Lc040(profile_.lc040Option && config_.lc040);
         mac_->setBrightnessSlider(uint8_t(config_.brightness));
@@ -2880,6 +3012,11 @@ private:
         processorPace_ = ProcessorPace(
             cpuTick_, config_.effectiveProcessorMultiplier(),
             Tick(double(mac_->machine().clock().masterRate()) * ProcessorPace::kIoWindowSeconds));
+        if (fasterAction_) {
+            const QSignalBlocker quiet(fasterAction_);
+            fasterAction_->setChecked(config_.fasterProcessor);
+        }
+        mac_->setTranslatedBlocks(config_.translatedBlocks);
         screen_->clear();
         overlayWasActive_ = true;
         frameAtLastReport_ = 0;
@@ -2887,7 +3024,7 @@ private:
         char detail[192];
         std::snprintf(detail, sizeof detail,
                       "%s, %zu KB RAM, power on at PC $%06X",
-                      profile_.name, kRam / 1024, mac_->cpu().state().pc);
+                      profile_.name, kRam / 1024, unsigned(mac_->processorPc()));
         Log::info("machine", detail);
 
         std::snprintf(detail, sizeof detail,
@@ -3006,7 +3143,7 @@ private:
     // reaches until: a machine whose video is off has no frames
     unsigned long long runOneFrame(Tick until) {
         // the pointer input that arrived since the last frame, in order
-        int sentX = 0, sentY = 0;
+        [[maybe_unused]] int sentX = 0, sentY = 0;  // for the mouse log
         for (const PointerQueue::Packet& p : pointer_.take()) {
             if (p.button) mac_->setMouseButton(p.down);
             else { mac_->moveMouse(p.dx, p.dy); sentX += p.dx; sentY += p.dy; }
@@ -3049,7 +3186,6 @@ private:
         if (AppleSoundChip* asc = mac_->soundChip()) asc->catchUp();
         speaker_.flush();
         microphone_.poll();
-        auto& cpu = mac_->cpu();
         auto& scheduler = mac_->machine().scheduler();
 
         // pace against the host clock; capped catch-up
@@ -3076,18 +3212,18 @@ private:
             const Tick before = scheduler.now();
             steps += runOneFrame(until);
             // instructions that took no time: a defect in the model, said once
-            if (scheduler.now() == before && !cpu.state().halted && !supplyWentOff()) {
+            if (scheduler.now() == before && !mac_->processorHalted() && !supplyWentOff()) {
                 if (!reportedStall_) {
                     reportedStall_ = true;
                     char detail[96];
                     std::snprintf(detail, sizeof detail,
                                   "Machine time stopped passing at PC $%08X; please report this",
-                                  unsigned(cpu.state().pc));
+                                  unsigned(mac_->processorPc()));
                     Log::info("machine", detail);
                 }
                 break;
             }
-            if (cpu.state().halted) break;
+            if (mac_->processorHalted()) break;
             if (supplyWentOff()) break;
             if (inSlice.elapsed() >= kSliceMs) break;
             if (MachineLock::instance().guiWaiting()) break;
@@ -3104,7 +3240,7 @@ private:
         // reasons to stop here; the window says why when it next follows
         if (supplyWentOff()) {
             stopping_ = Stopping::SwitchedOff;
-        } else if (cpu.state().halted) {
+        } else if (mac_->processorHalted()) {
             stopping_ = Stopping::Halted;
         } else if (config_.stopAfterInstructions && !stopLimitReached_ &&
                    totalInstructions_ >= config_.stopAfterInstructions) {
@@ -3119,7 +3255,6 @@ private:
     // the window follows the machine: the screen, the menus, the status bar
     void followMachine() {
         if (!mac_) return;
-        auto& cpu = mac_->cpu();
         auto& scheduler = mac_->machine().scheduler();
         const unsigned long long steps = std::exchange(stepsSinceFollowed_, 0);
         const Stopping stopping = std::exchange(stopping_, Stopping::None);
@@ -3224,24 +3359,28 @@ private:
             std::snprintf(detail, sizeof detail,
                           "PC $%06X, %llu frames (%llu since last report), "
                           "%llu instructions since the window last looked",
-                          cpu.state().pc, mac_->frameCount(),
+                          unsigned(mac_->processorPc()), mac_->frameCount(),
                           mac_->frameCount() - frameAtLastReport_, steps);
             frameAtLastReport_ = mac_->frameCount();
             Log::debug("machine", detail);
         }
 
         // a halted processor is stopped, as on hardware
-        if (cpu.state().halted) {
-            char detail[96];
-            std::snprintf(detail, sizeof detail,
-                          "Halted by a double bus fault at PC $%06X",
-                          cpu.state().pc);
+        if (mac_->processorHalted()) {
+            char detail[256];
+            const std::string why = mac_->stopReason();
+            if (why.empty())
+                std::snprintf(detail, sizeof detail, "Halted by a double bus fault at PC $%06X",
+                              unsigned(mac_->processorPc()));
+            else
+                std::snprintf(detail, sizeof detail, "Stopped at PC $%08X: %s",
+                              unsigned(mac_->processorPc()), why.c_str());
             Log::info("machine", detail);
             stop();
             // a stuck machine must not keep the pointer
             screen_->setCaptured(false);
             updateInputStatus();
-        } else if (cpu.stopped()) {
+        } else if (mac_->m68k() && mac_->m68k()->stopped()) {
             Log::debug("machine", "Processor is stopped, waiting for an interrupt");
         }
     }
@@ -3333,6 +3472,8 @@ private:
     // how often a machine looks for a router gone from its cable
     static constexpr int kRouterRetryMs = 3000;
     std::unique_ptr<MachineHost> mac_;
+    // the debugger host on its modem port; goes before the machine
+    std::unique_ptr<NubHost> nubHost_;
     // which keys the machine believes are down
     std::vector<uint8_t> heldKeys_;
     // whether the machine's caps lock is down
@@ -3372,6 +3513,7 @@ private:
     QMenu* mediaMenu_ = nullptr;
     QMenu* toolsMenu_ = nullptr;
     QAction* turboAction_ = nullptr;
+    QAction* fasterAction_ = nullptr;
     // the screen's pointer input, for the emulation thread
     PointerQueue pointer_;
     // this machine: its folder and its settings

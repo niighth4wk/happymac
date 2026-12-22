@@ -54,5 +54,8 @@ std::unique_ptr<MachineHost> createDuoHost(MachineKind kind, RomImage& rom, size
 std::unique_ptr<MachineHost> createPowerbook500Host(MachineKind kind, RomImage& rom, size_t ramBytes,
     Experimental experimental, std::vector<uint8_t>& card,
     unsigned cardSlot, size_t videoRamBytes);
+std::unique_ptr<MachineHost> createPowermacHost(MachineKind kind, RomImage& rom, size_t ramBytes,
+    Experimental experimental, std::vector<uint8_t>& card,
+    unsigned cardSlot, size_t videoRamBytes);
 
 }  // namespace happymac

@@ -25,6 +25,7 @@ constexpr Family kFamilies[] = {
     &createPowerbook140Host,
     &createDuoHost,
     &createPowerbook500Host,
+    &createPowermacHost,
 };
 
 }  // namespace

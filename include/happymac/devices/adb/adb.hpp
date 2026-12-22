@@ -22,10 +22,11 @@ public:
 
     AdbDevice(std::string name, uint8_t address, uint8_t handler)
         : name_(std::move(name)), address_(address), handler_(handler),
-          defaultAddress_(address) {}
+          defaultAddress_(address), defaultHandler_(handler) {}
 
     const std::string& name() const { return name_; }
     uint8_t address() const { return address_; }
+    uint8_t handler() const { return handler_; }
 
     // holds the bus low to ask for a poll
     virtual bool serviceRequested() const { return false; }
@@ -44,15 +45,29 @@ public:
 
     virtual void flush() {}
 
-    // SendReset: back to the default address
-    virtual void reset() { address_ = defaultAddress_; }
+    // SendReset: back to "their power-on states" - address, handler, and
+    // able to "assert Service Request signals" (GMFH ch. 8)
+    virtual void reset() {
+        address_ = defaultAddress_;
+        handler_ = defaultHandler_;
+        srqEnabled_ = true;
+    }
 
 protected:
-    // register 3 (IM Devices table 5-2)
-    std::vector<uint8_t> registerThree() const {
+    // register 3 (IM Devices table 5-2); talked, its address field is a
+    // random number, not the address (IM Devices p. 5-15)
+    std::vector<uint8_t> registerThree() {
         return {static_cast<uint8_t>(0x40u | (srqEnabled_ ? 0x20u : 0x00u) |
-                                     (address_ & 0x0Fu)),
+                                     randomAddress()),
                 handler_};
+    }
+
+    // a 16-bit lfsr stands in for the device's free-running count
+    uint8_t randomAddress() {
+        const unsigned out = random_ & 1u;
+        random_ = static_cast<uint16_t>(random_ >> 1);
+        if (out) random_ ^= 0xB400u;
+        return static_cast<uint8_t>(random_ & 0x0Fu);
     }
 
     // listen register 3: the handler byte decides (GMFH table 8-17)
@@ -87,7 +102,10 @@ protected:
     uint8_t address_;
     uint8_t handler_;
     uint8_t defaultAddress_;
+    uint8_t defaultHandler_;
     bool srqEnabled_ = true;
+    // seeded apart, so two devices do not answer alike
+    uint16_t random_ = static_cast<uint16_t>(0xACE1u ^ (defaultAddress_ * 0x1F1u));
 };
 
 // an adb keyboard at address 2 (GMFH tables 8-7, 8-8)

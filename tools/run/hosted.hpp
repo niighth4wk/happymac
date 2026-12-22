@@ -12,8 +12,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -22,8 +26,10 @@
 #include "happymac/devices/sound/cd_bay_audio.hpp"
 #include "happymac/media/disk_image.hpp"
 #include "happymac/devices/scsi/scsi_cable.hpp"
+#include "happymac/devices/serial/nub_host.hpp"
 #include "happymac/cpu/m68k/idle_passes.hpp"
 #include "happymac/machines/machine_host.hpp"
+#include "happymac/machines/powermac/power_macintosh_6100_host.hpp"
 #include "happymac/machines/experimental.hpp"
 #include "happymac/machines/processor_pace.hpp"
 
@@ -69,6 +75,20 @@ inline bool writeFrameBitmap(const std::string& path, const DisplayFrame& f) {
     }
     std::fclose(out);
     return true;
+}
+
+// the machine's Egret or Cuda brought to this instant: its ram and registers
+inline void printEgretHash(MachineHost& mac) {
+    Egret* chip = mac.egretChip();
+    if (!chip) return;
+    uint64_t c = 1469598103934665603ull;
+    auto mixc = [&c](uint8_t b) { c ^= b; c *= 1099511628211ull; };
+    for (unsigned a = 0x0090; a < Egret::kRamTop; ++a) mixc(chip->peek(uint16_t(a)));
+    const M68hc05::Registers& r = chip->cpu().registers();
+    for (uint8_t b : {r.a, r.x, r.ccr, r.sp, uint8_t(r.pc >> 8), uint8_t(r.pc)}) mixc(b);
+    for (uint16_t a : {0x07, 0x08, 0x09, 0x12}) mixc(chip->peek(a));
+    std::printf("script: cuda state hash %016llX (ram, registers, clock, timer, tick)\n",
+                static_cast<unsigned long long>(c));
 }
 
 inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profile) {
@@ -182,6 +202,14 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
         }
         mac->fitParityOption(true);
         std::printf("PARITY generator/checker and 9-bit SIMMs fitted\n");
+    }
+    if (o.cacheSimm.value_or(profile.cacheSimmStandard)) {
+        if (!profile.cacheSimmOption) {
+            std::printf("--cache-simm: a %s has no cache SIMM slot the emulator can fill\n", profile.name);
+            return 1;
+        }
+        mac->fitCacheSimm(true);
+        std::printf("CACHE SIMM 256 KB fitted\n");
     }
     if (o.fpu) {
         if (!profile.fpuCardOption) {
@@ -361,6 +389,15 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
         if (!loaded) { std::printf("could not attach %s: %s\n", o.disk.c_str(), why.c_str()); return 1; }
         disk = std::make_unique<ScsiDisk>(std::move(*loaded));
         disk->setInstantReady(o.instantDisk);
+        if (!o.diskLog.empty()) {
+            // a line per transfer: r or w, the first block, the bytes
+            static std::FILE* log = nullptr;
+            log = std::fopen(o.diskLog.c_str(), "w");
+            if (log)
+                disk->watchTransfers([](bool write, size_t block, const std::vector<uint8_t>& bytes) {
+                    std::fprintf(log, "%c %zu %zu\n", write ? 'w' : 'r', block, bytes.size());
+                });
+        }
         (o.diskExternal ? mac->scsiBusExternal() : mac->scsiBus())->attach(disk.get());
         if (!o.diskExternal) mac->scsiDiskAttached(*disk);
         std::printf("DISK %s at SCSI ID %u%s\n", o.disk.c_str(), o.diskId,
@@ -385,6 +422,12 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                          o.cdromVendor, o.cdromProduct)) return 1;
         cdroms.back()->attachClock(mac->machine().scheduler(),
                                    mac->machine().clock().masterRate());
+        const unsigned id = cd.first;
+        cdroms.back()->onEjected([id, m = mac.get()] {
+            std::printf("CD-ROM at ID %u: the machine ejected the disc at %.3f s\n", id,
+                        double(m->machine().scheduler().now()) /
+                            double(m->machine().clock().masterRate()));
+        });
     }
     if (!fitFloppyBays(o, profile.kind, profile.name,
                        [&](unsigned i) { return mac->extraFloppyDrive(i); }))
@@ -445,6 +488,26 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
         mac->connectScsiDiskAdapter(true);
     }
     if (o.brightness >= 0) mac->setBrightnessSlider(uint8_t(o.brightness));
+    // --nub-host: a debugger host on the modem port, printing what the nub says
+    NubHost* nub = nullptr;
+    if (o.nubHost) {
+        Scc* scc = mac->serialController();
+        if (!scc) {
+            std::printf("a %s has no SCC for a debugger host\n", profile.name);
+            return 1;
+        }
+        nub = new NubHost(*scc, Scc::kChannelA, mac->machine().scheduler());
+        nub->onText([](const std::string& s) { std::printf("[debugger] %s\n", s.c_str()); });
+        nub->onNote([](const std::string& s) { std::printf("[debugger] host: %s\n", s.c_str()); });
+        nub->onStopped([] { std::printf("[debugger] host: machine stopped\n"); });
+        if (o.nubPackets)
+            nub->onPacket([](const NubHost::Packet& p) {
+                std::printf("nub packet: seq %u type %u, %zu bytes:", unsigned(p.sequence),
+                            unsigned(p.type), p.payload.size());
+                for (uint8_t b : p.payload) std::printf(" %02X", b);
+                std::printf("\n");
+            });
+    }
     mac->powerOn();
     // a supply that waits for its switch: hold the power key
     bool supplyWasOn = mac->supplyOn();
@@ -481,6 +544,27 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
             if (const double r = mac->codecSampleRate(); r > 0) codecRate = r;
             mixedSpeaker.push_back(int16_t((int(left) + int(right)) / 2));
         });
+    // the bay drive (the first --cdrom) on a board that cables it to its codec
+    if (profile.hasCdRom && !cdroms.empty() && !mac->soundChip()) mac->attachCdAudio(*cdroms.front());
+    // --sound-input: a wave in the codec's sound input jack, one sample a frame
+    std::vector<double> soundInput;
+    size_t soundInputAt = 0;
+    if (!o.soundInput.empty()) {
+        soundInput = readWave16(o.soundInput);
+        if (soundInput.empty()) {
+            std::printf("--sound-input: %s is not a 16-bit PCM wave\n", o.soundInput.c_str());
+            return 1;
+        }
+        if (!mac->plugSoundInput([&soundInput, &soundInputAt] {
+                const double v = soundInput[soundInputAt];
+                soundInputAt = (soundInputAt + 1) % soundInput.size();
+                return v;
+            })) {
+            std::printf("--sound-input: a %s has no codec sound input jack the emulator models\n", profile.name);
+            return 1;
+        }
+        std::printf("SOUND INPUT %s plugged in, %zu samples, looped\n", o.soundInput.c_str(), soundInput.size());
+    }
     // the bay's mixer reads the time of each sample while its disc sounds
     if (mac->soundChip() && cdBay) CdBayAudio::letChipRest(*mac->soundChip(), *cdroms.front());
     if (!o.audio.empty() && mac->soundChip()) {
@@ -495,6 +579,737 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
             });
         else
             mac->soundChip()->onSpeaker([&speaker](uint8_t level) { speaker.push_back(level); });
+    }
+
+    // --- a powerpc machine: the window's frame loop, then the same reports ---
+    if (!mac->m68k()) {
+        Scheduler& s = mac->machine().scheduler();
+        const double r = double(mac->machine().clock().masterRate());
+        ProcessorPace pace(mac->machine().clock().ticksPerCycle(mac->cpuClock()), o.processorSpeed, 0);
+        if (o.processorSpeed > 1)
+            std::printf("EXPERIMENTAL faster processor: no caches, %ux the 601's clock\n", o.processorSpeed);
+        auto noStop = [](void*, bool) { return false; };
+        unsigned long long ran = 0;
+        bool wasOn = supplyWasOn;
+        bool switchedOff = false;
+        // --msr-log N: the last N instructions after which the msr differed; a static
+        // ring, as a restore rewinds the arena a deque's blocks would come from
+        constexpr size_t kMsrLines = 4096, kMsrWidth = 280;
+        struct MsrRing {
+            char lines[kMsrLines][kMsrWidth];
+            unsigned long long count = 0;
+            size_t keep = 0;
+            void add(const char* l) {
+                if (keep) std::snprintf(lines[count++ % keep], kMsrWidth, "%s", l);
+            }
+        };
+        static MsrRing msrChanges;
+        msrChanges.keep = std::min<size_t>(size_t(o.msrLog), kMsrLines);
+        // a script's `at ADDR N`: the registers each time the 601 is about to run
+        // ADDR, N times; held outside the machine, so a restore keeps them
+        struct AtPoint {
+            uint32_t address = 0; long long left = 0; unsigned reg = 0, bytes = 0; long long trace = 0;
+            int whenReg = -1; uint32_t whenValue = 0;  // count only when this register holds this
+        };
+        static AtPoint atPoints[8];
+        // a script's `trace N`: each of the next N instructions, with its address
+        static long long traceLeft = 0;
+        // a script's `watch write PHYS SPAN TIMES`: the instruction that changed
+        // those physical bytes, read with the 601's cache over memory
+        struct ChangeWatch { uint32_t at = 0; unsigned span = 0; long long left = 0; bool primed = false;
+                             uint8_t last[16] = {}; };
+        static ChangeWatch changeWatch;
+        MachineHost* const host = mac.get();
+        // --no-idle-skip also runs the 601 one instruction at a time, to compare against
+        if (o.noIdleSkip) {
+            if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get())) ppc->get().setInstructionBatches(false);
+            mac->setMicrocontrollerRunAhead(false);
+        }
+        // the hook goes in at the start, with --msr-log or --serve, so a restore keeps it
+        if (o.msrLog || !o.serve.empty()) {
+            if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get())) {
+                Ppc601& cpu = ppc->get().cpu();
+                struct Seen { uint32_t msr; uint32_t at; uint32_t word; };
+                auto seen = std::make_shared<Seen>(Seen{cpu.msr(), 0, 0});
+                Machine* const board = &ppc->get().machine();
+                cpu.onInstruction([&cpu, seen, host, board, keep = o.msrLog](uint32_t a, uint32_t w) {
+                    if (changeWatch.left > 0) {
+                        uint8_t now[16] = {};
+                        for (unsigned i = 0; i < changeWatch.span; ++i) {
+                            BusData d = 0;
+                            board->inspect(Address(changeWatch.at + i), 1, d);
+                            now[i] = uint8_t(d);
+                        }
+                        cpu.overlayCache(changeWatch.at, changeWatch.span, now);
+                        if (changeWatch.primed && std::memcmp(now, changeWatch.last, changeWatch.span)) {
+                            --changeWatch.left;
+                            std::printf("write $%08X by $%08X %s (%llu) lr $%08X:", unsigned(changeWatch.at),
+                                        unsigned(seen->at), Ppc601::disassemble(seen->word, seen->at).c_str(),
+                                        static_cast<unsigned long long>(cpu.instructions()), unsigned(cpu.lr()));
+                            for (unsigned i = 0; i < changeWatch.span; ++i) std::printf(" %02X", now[i]);
+                            std::printf("\n");
+                        }
+                        std::memcpy(changeWatch.last, now, changeWatch.span);
+                        changeWatch.primed = true;
+                        if (!keep) { seen->at = a; seen->word = w; }
+                    }
+                    if (traceLeft > 0) {
+                        --traceLeft;
+                        std::printf("  t $%08X  %08X  %-34s r3 $%08X r4 $%08X msr $%04X\n", unsigned(a), unsigned(w),
+                                    Ppc601::disassemble(w, a).c_str(), unsigned(cpu.gpr(3)), unsigned(cpu.gpr(4)),
+                                    unsigned(cpu.msr() & 0xFFFF));
+                    }
+                    for (AtPoint& p : atPoints) {
+                        if (p.left <= 0 || p.address != a) continue;
+                        if (p.whenReg >= 0 && cpu.gpr(unsigned(p.whenReg)) != p.whenValue) continue;
+                        --p.left;
+                        if (p.trace > 0 && p.left == 0) traceLeft = p.trace;  // from the nth time
+                        std::printf("at $%08X (%llu): %s\n", unsigned(a),
+                                    static_cast<unsigned long long>(cpu.instructions()),
+                                    Ppc601::disassemble(w, a).c_str());
+                        for (unsigned n = 0; n < 32; ++n)
+                            std::printf("%sr%u $%08X", n == 0 || n % 8 ? "  " : "\n  ", n, unsigned(cpu.gpr(n)));
+                        std::printf("\n  lr $%08X  ctr $%08X  cr $%08X  msr $%08X  srr0 $%08X  srr1 $%08X"
+                                    "  dar $%08X  dsisr $%08X\n",
+                                    unsigned(cpu.lr()), unsigned(cpu.ctr()), unsigned(cpu.cr()), unsigned(cpu.msr()),
+                                    unsigned(cpu.srr0()), unsigned(cpu.srr1()), unsigned(cpu.spr(Ppc601::kSprDar)),
+                                    unsigned(cpu.spr(Ppc601::kSprDsisr)));
+                        if (p.bytes) {
+                            // through the page table, as `peek` reads; "--" where nothing maps
+                            const uint32_t base = cpu.gpr(p.reg);
+                            std::printf("  r%u $%08X:", p.reg, unsigned(base));
+                            for (unsigned i = 0; i < p.bytes; ++i) {
+                                uint32_t v = 0;
+                                if (host->peekLogical(base + i, 1, v)) std::printf(" %02X", unsigned(v & 0xFF));
+                                else std::printf(" --");
+                            }
+                            std::printf("\n");
+                        }
+                    }
+                    if (!keep) return;
+                    const uint32_t now = cpu.msr();
+                    if (now != seen->msr) {
+                        char line[280];
+                        std::snprintf(line, sizeof line, "  msr $%08X -> $%08X after $%08X %-30s next $%08X (%llu)",
+                                      unsigned(seen->msr), unsigned(now), unsigned(seen->at),
+                                      Ppc601::disassemble(seen->word, seen->at).c_str(), unsigned(a),
+                                      static_cast<unsigned long long>(cpu.instructions()));
+                        // an exception's entry: the instruction's ra and rb, for its address,
+                        // and r3 and lr (a trap's message, the call that made it)
+                        if (a < 0x2000) {
+                            const size_t used = std::strlen(line);
+                            std::snprintf(line + used, sizeof line - used, " ra $%08X rb $%08X r3 $%08X lr $%08X",
+                                          unsigned(cpu.gpr((seen->word >> 16) & 31)),
+                                          unsigned(cpu.gpr((seen->word >> 11) & 31)), unsigned(cpu.gpr(3)),
+                                          unsigned(cpu.lr()));
+                        }
+                        msrChanges.add(line);
+                        seen->msr = now;
+                    }
+                    seen->at = a;
+                    seen->word = w;
+                });
+            }
+        }
+        // --watch-device: bus cycles to the named devices from --watch-after on, the
+        // first --watch-limit of them, with the 601's pc and instruction count
+        if (!o.watchDevice.empty()) {
+            if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get())) {
+                static unsigned long long shown;
+                shown = 0;
+                Ppc601& cpu = ppc->get().cpu();
+                Machine& m = ppc->get().machine();
+                mac->machine().setAccessObserver([&o, &cpu, &m](const BusCycle& c) {
+                    if (cpu.instructions() < o.watchDeviceAfter || shown >= o.watchDeviceLimit) return;
+                    const DecodeRule* rule = m.ruleFor(c.address);
+                    if (!rule || !watchedDevice(o.watchDevice, rule->name)) return;
+                    ++shown;
+                    char value[32] = "undriven";
+                    if (!c.undriven || c.kind == AccessKind::Write)
+                        std::snprintf(value, sizeof value, "$%0*llX", int(c.size) * 2,
+                                      static_cast<unsigned long long>(c.data));
+                    std::printf("  bus  %-5s $%08X  %-14s %-9s from $%08X at %llu\n",
+                                c.kind == AccessKind::Write ? "write" : "read", unsigned(c.address),
+                                rule->name.c_str(), value, unsigned(cpu.pc()),
+                                static_cast<unsigned long long>(cpu.instructions()));
+                });
+            }
+        }
+        // the 601's registers; r24 is the 68k emulator's pc there
+        auto report = [&] {
+            auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get());
+            if (!ppc) return;
+            Ppc601& cpu = ppc->get().cpu();
+            std::printf("report: pc $%08X  hmc configuration $%09llX", unsigned(cpu.pc()),
+                        (unsigned long long)ppc->get().hmc().configuration());
+            const Amic& amic = ppc->get().amic();
+            std::printf("\n  amic: interrupt control $%02X, sources $%02X, dma status $%04X, sound status $%02X, sound out $%02X",
+                        unsigned(amic.interruptControl()), unsigned(amic.sources()), unsigned(amic.interruptStatus()),
+                        unsigned(amic.soundOutputStatus()), unsigned(amic.soundOutputControl()));
+            std::printf(" (%s, %llu frames played, at frame %u of %u)", amic.soundRunning() ? "running" : "stopped",
+                        (unsigned long long)amic.soundFramesPlayed(),
+                        unsigned((amic.soundPosition() >> Amic::kSoundPositionShift) / Amic::kSoundFrameBytes),
+                        unsigned(amic.soundFrames()));
+            std::printf("\n  pseudo via2: slot enable $%02X, slots $%02X, enable $%02X, flags $%02X; %llu vbl(s), cleared at %llu",
+                        unsigned(amic.slotInterruptEnable()), unsigned(amic.slotInterrupts()),
+                        unsigned(amic.interruptEnable()), unsigned(amic.via2Flags()),
+                        (unsigned long long)amic.verticalBlanks(), (unsigned long long)amic.vblClearedAt());
+            {
+                AdbWire& adb = ppc->get().adbWire();
+                AdbMouse& mouse = ppc->get().adbMouse();
+                std::printf("\n  adb: %llu command(s), the last $%02X;", (unsigned long long)adb.commands(),
+                            unsigned(adb.lastCommand()));
+                for (unsigned c = 0; c < 256; ++c)
+                    if (adb.commandHistogram()[c]) std::printf(" $%02X x%u", c, adb.commandHistogram()[c]);
+                std::printf("\n  adb mouse: %llu report(s), %d,%d of travel unreported, address %u handler $%02X",
+                            mouse.reportsSent(), mouse.pendingX(), mouse.pendingY(), unsigned(mouse.address()),
+                            unsigned(mouse.handler()));
+            }
+            Swim3& swim = ppc->get().swim3();
+            FloppyDrive& fd = ppc->get().floppyDrive();
+            std::printf("\n  swim iii: mode $%02X setup $%02X mask $%02X error $%02X track $%02X sector $%02X;"
+                        " %llu ids, %llu sectors read, %llu written; drive at track %u side %u%s",
+                        unsigned(swim.mode()), unsigned(swim.setup()), unsigned(swim.interruptMask()),
+                        unsigned(swim.errors()), unsigned(swim.currentTrack()), unsigned(swim.currentSector()),
+                        swim.idsRead(), swim.sectorsRead(), swim.sectorsWritten(), fd.track(), fd.currentSide(),
+                        fd.spinning() ? ", spinning" : "");
+            const Awacs& awacs = ppc->get().awacs();
+            std::printf("\n  awacs:");
+            for (unsigned n = 0; n < 8; ++n) std::printf(" r%u $%03X", n, unsigned(awacs.codecRegister(n)));
+            std::printf("; %llu words sent", awacs.sends());
+            std::printf("\n  %s", ppc->get().scsi().describe().c_str());
+            if (disk)
+                std::printf("\n  disk: phase %d, byte %zu of %zu, last command $%02X, %u commands",
+                            int(disk->phase()), disk->transferProgress(), disk->transferSize(),
+                            unsigned(disk->lastCommand()), disk->commandCount());
+            if (EthernetPort* port = mac->ethernet()) std::printf("\n  %s", port->summary().c_str());
+            // a hash of each sound output buffer, to see whether software refills them
+            for (unsigned b = 0; b < 2; ++b) {
+                uint32_t h = 2166136261u;
+                const uint32_t at = amic.dmaBase() + Amic::kSoundOutputBuffer[b];
+                for (uint32_t i = 0; i < amic.soundFrames() * Amic::kSoundFrameBytes; ++i) {
+                    BusData d = 0;
+                    if (mac->machine().inspect(Address(at + i), 1, d)) h = (h ^ uint32_t(d & 0xFF)) * 16777619u;
+                }
+                std::printf("\n  sound buffer %u at $%08X: hash $%08X", b, unsigned(at), unsigned(h));
+            }
+            for (unsigned n = 0; n < 32; ++n)
+                std::printf("%sr%u $%08X", n % 8 ? "  " : "\n  ", n, unsigned(cpu.gpr(n)));
+            std::printf("\n  msr $%08X  hid0 $%08X  srr0 $%08X  srr1 $%08X  lr $%08X  sprg0-3 $%08X $%08X $%08X $%08X\n",
+                        unsigned(cpu.msr()), unsigned(cpu.spr(Ppc601::kSprHid0)), unsigned(cpu.srr0()),
+                        unsigned(cpu.srr1()), unsigned(cpu.lr()),
+                        unsigned(cpu.spr(Ppc601::kSprSprg0)), unsigned(cpu.spr(Ppc601::kSprSprg0 + 1)),
+                        unsigned(cpu.spr(Ppc601::kSprSprg0 + 2)), unsigned(cpu.spr(Ppc601::kSprSprg0 + 3)));
+            for (unsigned long long n = msrChanges.count > msrChanges.keep ? msrChanges.count - msrChanges.keep : 0;
+                 n < msrChanges.count; ++n)
+                std::printf("%s\n", msrChanges.lines[n % msrChanges.keep]);
+            // the emulated 68k code just before the emulator's pc
+            auto word68 = [&](Address a) -> uint16_t {
+                uint32_t w = 0;
+                return mac->peekLogical(a, 2, w) ? uint16_t(w) : uint16_t(0);
+            };
+            Address at = Address(cpu.gpr(24) - 0x20);
+            const Address until = Address(cpu.gpr(24) + 0x10);
+            for (int i = 0; i < 20 && at < until; ++i) {
+                const Disassembly d = disassemble(at, word68);
+                std::printf("  68k $%08X  %04X  %s\n", unsigned(at), word68(at), d.text.c_str());
+                at += d.length;
+            }
+        };
+        // the window's loop, a sixtieth of a second at a time, to `limit`
+        auto runTo = [&](unsigned long long limit) {
+            while (ran < limit && !mac->processorHalted() && !switchedOff) {
+                const unsigned long long before = ran;
+                const Tick now = s.now();
+                ran += mac->runFrame(pace, 0, now + Tick(r / 60), noStop, nullptr);
+                const bool on = mac->supplyOn();
+                if (on && !wasOn) std::printf("the power supply came on at %.3f s\n", double(s.now()) / r);
+                if (powerKeyHeld && (on || s.now() >= powerKeyUntil)) {
+                    powerKeyHeld = false;
+                    mac->powerKey(false);
+                }
+                if (wasOn && !on) {
+                    std::printf("the machine switched its supply off at %.3f s\n", double(s.now()) / r);
+                    switchedOff = true;
+                }
+                wasOn = on;
+                if (ran == before && s.now() == now) break;
+            }
+        };
+        // --serve: the snapshots, static so a restore keeps them; the loop's own
+        // state lives on this stack, so each snapshot carries a copy
+        struct PpcSaved {
+            char name[48] = "";
+            arena::Snapshot memory;
+            unsigned long long ran = 0;
+            bool wasOn = false, switchedOff = false, powerKeyHeld = false;
+            ProcessorPace pace{0, 1, 0};
+        };
+        static PpcSaved saved[16];
+        const bool serving = !o.serve.empty();
+        if (serving && !arena::enabled()) {
+            std::printf("--serve needs the snapshot memory, which could not be reserved\n");
+            return 1;
+        }
+        // the audio buffers grow in the machine's memory but are held here
+        if (serving && !o.audio.empty()) {
+            std::printf("--serve and --audio together are not built for a PowerPC machine\n");
+            return 1;
+        }
+        std::vector<Step> script;
+        if (!o.script.empty()) {
+            arena::Outside outside;  // the script is the runner's, not the machine's
+            bool ok = false;
+            script = readScript(o.script, ok);
+            if (!ok) { std::printf("could not read the script %s\n", o.script.c_str()); return 1; }
+        }
+        unsigned long long servedScripts = 0;
+        bool quitRequested = false;
+        // say the script is done, wait for the next
+        auto awaitScript = [&]() {
+            arena::Outside outside;  // our own text stays put
+            std::fflush(stdout);
+            namespace fs = std::filesystem;
+            const fs::path dir(o.serve);
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            if (std::FILE* ack = std::fopen((dir / ("ack." + std::to_string(servedScripts))).string().c_str(), "w"))
+                std::fclose(ack);
+            ++servedScripts;
+            const fs::path next = dir / "cmd.txt";
+            while (!fs::exists(next, ec)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            const fs::path taken = dir / ("cmd." + std::to_string(servedScripts) + ".txt");
+            fs::rename(next, taken, ec);
+            bool ok = false;
+            std::vector<Step> more = readScript(taken.string(), ok);
+            if (!ok) std::printf("serve: could not read %s\n", taken.string().c_str());
+            script = std::move(more);
+        };
+        // a stop, said once each time the machine reaches one
+        bool stopSaid = false;
+        auto sayStop = [&] {
+            if (!mac->processorHalted() || stopSaid) return;
+            stopSaid = true;
+            std::printf("stopped at PC $%08X: %s\n", unsigned(mac->processorPc()), mac->stopReason().c_str());
+            report();
+        };
+        // --script: run, move, down/up, key/keydown/keyup, power, shot, shotslot, say;
+        // with --serve also snapshot, restore, hash, savedisk, quit
+        for (;;) {
+            for (const Step& step : script) {
+                if (quitRequested) break;
+                if (!serving && (mac->processorHalted() || switchedOff)) break;
+                switch (step.kind) {
+                case Step::Run:
+                    runTo(ran + (unsigned long long)step.a);
+                    if (serving) sayStop();
+                    break;
+                case Step::Snapshot:
+                case Step::Restore: {
+                    PpcSaved* slot = nullptr;
+                    for (PpcSaved& c : saved)
+                        if (c.memory.data && step.text == c.name) slot = &c;
+                    if (step.kind == Step::Snapshot) {
+                        if (!slot)
+                            for (PpcSaved& c : saved)
+                                if (!c.memory.data) { slot = &c; break; }
+                        if (!slot) {
+                            std::printf("script: sixteen snapshots are held; restore and reuse one\n");
+                        } else if (arena::save(slot->memory)) {
+                            std::snprintf(slot->name, sizeof slot->name, "%s", step.text.c_str());
+                            slot->ran = ran;
+                            slot->wasOn = wasOn;
+                            slot->switchedOff = switchedOff;
+                            slot->powerKeyHeld = powerKeyHeld;
+                            slot->pace = pace;
+                            std::printf("script: snapshot %s, %zu MB, at instruction %llu\n", slot->name,
+                                        slot->memory.size >> 20, ran);
+                        } else {
+                            std::printf("script: could not take snapshot %s (is --serve on?)\n", step.text.c_str());
+                        }
+                    } else if (!slot) {
+                        std::printf("script: no snapshot named %s\n", step.text.c_str());
+                    } else if (arena::restore(slot->memory)) {
+                        // the loop's count and power state go back with the machine
+                        ran = slot->ran;
+                        wasOn = slot->wasOn;
+                        switchedOff = slot->switchedOff;
+                        powerKeyHeld = slot->powerKeyHeld;
+                        pace = slot->pace;
+                        stopSaid = false;
+                        std::printf("script: restored %s at instruction %llu\n", slot->name, ran);
+                    }
+                    break;
+                }
+                case Step::Speed:
+                    pace.setMultiplier(unsigned(step.a));
+                    std::printf("script: the processor at %ux its own speed\n", pace.multiplier());
+                    break;
+                case Step::Hash: {
+                    std::printf("script: machine memory hash %016llX over %zu bytes, at instruction %llu\n",
+                                static_cast<unsigned long long>(arena::hash()), arena::used(), ran);
+                    // what the guest can see: comparable across builds
+                    uint64_t h = 1469598103934665603ull;
+                    auto mix = [&h](const void* p, size_t n) {
+                        const auto* b = static_cast<const uint8_t*>(p);
+                        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+                    };
+                    if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get())) {
+                        Ppc601& cpu = ppc->get().cpu();
+                        for (unsigned n = 0; n < 32; ++n) {
+                            const uint32_t g = cpu.gpr(n);
+                            mix(&g, sizeof g);
+                        }
+                        const uint32_t pc = cpu.pc();
+                        mix(&pc, sizeof pc);
+                    }
+                    const Tick now = s.now();
+                    mix(&now, sizeof now);
+                    mix(mac->ram().data(), mac->ram().size());
+                    const DisplayFrame f = mac->display();
+                    if (f.valid()) mix(f.pixels, size_t(f.bytesPerLine) * f.height);
+                    std::printf("script: machine state hash %016llX (ram, registers, time, screen)\n",
+                                static_cast<unsigned long long>(h));
+                    if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get()))
+                        std::printf("script: cpu state hash %016llX (every register, instructions, clocks)\n",
+                                    static_cast<unsigned long long>(ppc->get().cpu().stateHash()));
+                    printEgretHash(*mac);
+                    break;
+                }
+                case Step::SaveDisk: {
+                    std::string why;
+                    if (disk && disk->save(step.text, &why))
+                        std::printf("script: wrote the hard disk to %s\n", step.text.c_str());
+                    else
+                        std::printf("script: could not write the hard disk to %s: %s\n", step.text.c_str(),
+                                    disk ? why.c_str() : "there is no --disk");
+                    break;
+                }
+                case Step::Quit: quitRequested = true; break;
+                case Step::Insert:
+                case Step::Eject: {
+                    // as the window: write back, eject, then insert
+                    FloppyDrive& drive = mac->floppyDrive();
+                    if (step.a != 0 || !drive.connected()) {
+                        std::printf("script: no floppy drive %lld on this machine\n", step.a);
+                        break;
+                    }
+                    if (drive.diskInserted()) {
+                        drive.flush();
+                        drive.eject();
+                        std::printf("script: ejected the disk at instruction %llu\n", ran);
+                    }
+                    if (step.kind == Step::Eject) break;
+                    if (auto mfm = MfmDisk::load("floppy", step.text)) drive.insert(std::move(*mfm), o.floppyReadOnly);
+                    else if (auto gcr = GcrDisk::load("floppy", step.text)) drive.insert(std::move(*gcr), o.floppyReadOnly);
+                    else {
+                        std::printf("script: could not insert %s\n", step.text.c_str());
+                        break;
+                    }
+                    std::printf("script: inserted %s at instruction %llu\n", step.text.c_str(), ran);
+                    break;
+                }
+                case Step::CdInsert: {
+                    // as the media menu: a locked drive keeps its disc
+                    ScsiCdRom* drive = nullptr;
+                    for (const auto& d : cdroms)
+                        if (d->deviceId() == unsigned(step.a)) drive = d.get();
+                    std::string why;
+                    auto image = ScsiCdRom::readImage(step.text, &why);
+                    if (!drive)
+                        std::printf("script: no CD-ROM drive at SCSI ID %lld\n", step.a);
+                    else if (!image)
+                        std::printf("script: could not insert %s: %s\n", step.text.c_str(), why.c_str());
+                    else if (drive->hasMedium() && !drive->ejectByButton())
+                        std::printf("script: the machine has locked the drive at ID %lld\n", step.a);
+                    else {
+                        drive->insertMedium(std::move(*image), step.text);
+                        std::printf("script: inserted %s in the CD-ROM drive at ID %lld at instruction %llu\n",
+                                    step.text.c_str(), step.a, ran);
+                    }
+                    break;
+                }
+                case Step::Move: mac->moveMouse(int(step.a), int(step.b)); break;
+                case Step::Goto: {
+                    // steer by RawMouse ($082C v, $082E h) as the 68k path does, a few counts a look
+                    constexpr unsigned long long kLook = 300'000;
+                    constexpr int kLooks = 4000, kCountsPerMove = 4;
+                    int h = 0, v = 0, near = 0;
+                    for (int look = 0; look < kLooks; ++look) {
+                        uint32_t word = 0;
+                        if (!mac->peekLogical(0x82C, 2, word)) { runTo(ran + kLook); continue; }
+                        v = int(int16_t(word));
+                        if (!mac->peekLogical(0x82E, 2, word)) { runTo(ran + kLook); continue; }
+                        h = int(int16_t(word));
+                        if (h == int(step.a) && v == int(step.b)) break;
+                        if (std::abs(h - int(step.a)) <= 1 && std::abs(v - int(step.b)) <= 1 && ++near >= 16) break;
+                        mac->moveMouse(std::clamp(int(step.a) - h, -kCountsPerMove, kCountsPerMove),
+                                       std::clamp(int(step.b) - v, -kCountsPerMove, kCountsPerMove));
+                        runTo(ran + kLook);
+                    }
+                    std::printf("script: the pointer at %d,%d for %lld,%lld\n", h, v, step.a, step.b);
+                    break;
+                }
+                case Step::Disasm: {
+                    // `disasm N ADDR`: powerpc words through the system's mapping;
+                    // `disasmp` physical, with the 601's cache over memory
+                    uint32_t at = uint32_t(step.b);
+                    auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get());
+                    for (long long i = 0; i < step.a; ++i, at += 4) {
+                        uint32_t word = 0;
+                        bool ok = false;
+                        if (step.text == "physical") {
+                            uint8_t b[4] = {};
+                            ok = true;
+                            for (unsigned k = 0; k < 4 && ok; ++k) {
+                                BusData d = 0;
+                                ok = mac->machine().inspect(Address(at + k), 1, d);
+                                b[k] = uint8_t(d);
+                            }
+                            if (ok && ppc) ppc->get().cpu().overlayCache(at, 4, b);
+                            word = uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3];
+                        } else {
+                            ok = mac->peekLogical(at, 4, word);
+                        }
+                        if (!ok) { std::printf("  $%08X  --\n", at); continue; }
+                        std::printf("  $%08X  %08X  %s\n", at, word, Ppc601::disassemble(word, at).c_str());
+                    }
+                    break;
+                }
+                case Step::Report: report(); break;
+                case Step::Trace:
+                    traceLeft = step.a;
+                    if (!o.msrLog && o.serve.empty())
+                        std::printf("trace: needs --serve or --msr-log, which put the hook in at the start\n");
+                    break;
+                case Step::Go:
+                    if (!nub) std::printf("go: needs --nub-host\n");
+                    else if (!nub->go()) std::printf("go: the nub is not stopped\n");
+                    break;
+                case Step::Watch: {
+                    // `watch write PHYS SPAN TIMES` (span up to 16); `watch write 0` ends it
+                    unsigned long at = 0, span = 4, times = 20;
+                    if (std::sscanf(step.text.c_str(), "write %lx %lu %lu", &at, &span, &times) < 1) {
+                        std::printf("script: a PowerPC machine watches only writes\n");
+                        break;
+                    }
+                    changeWatch.at = uint32_t(at);
+                    changeWatch.span = unsigned(std::min(std::max(span, 1ul), 16ul));
+                    changeWatch.left = at ? (long long)times : 0;
+                    changeWatch.primed = false;
+                    if (!o.msrLog && o.serve.empty())
+                        std::printf("watch: needs --serve or --msr-log, which put the hook in at the start\n");
+                    break;
+                }
+                case Step::At: {
+                    // replace the point at that address, else take a free one
+                    AtPoint* slot = nullptr;
+                    for (AtPoint& p : atPoints)
+                        if (p.left > 0 && p.address == uint32_t(step.a)) slot = &p;
+                    for (AtPoint& p : atPoints)
+                        if (!slot && p.left <= 0) slot = &p;
+                    if (!slot) { std::printf("at: eight points are set already\n"); break; }
+                    slot->address = uint32_t(step.a);
+                    slot->left = step.b;
+                    slot->reg = slot->bytes = 0;
+                    slot->trace = 0;
+                    slot->whenReg = -1;
+                    if (!step.text.empty()) {
+                        unsigned whenReg = 0;
+                        unsigned long long whenValue = 0;
+                        if (std::sscanf(step.text.c_str(), "%u %u %lld %u %llu", &slot->reg, &slot->bytes, &slot->trace,
+                                        &whenReg, &whenValue) == 5) {
+                            slot->whenReg = int(whenReg);
+                            slot->whenValue = uint32_t(whenValue);
+                        }
+                    }
+                    if (!o.msrLog && o.serve.empty())
+                        std::printf("at: needs --serve or --msr-log, which put the hook in at the start\n");
+                    break;
+                }
+                case Step::Peek: {
+                    // `htab`: valid entries, their r and c bits, and the physical pages they map per 8 mb
+                    if (step.text == "htab") {
+                        auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get());
+                        if (!ppc) break;
+                        const uint32_t sdr1 = uint32_t(ppc->get().cpu().spr(Ppc601::kSprSdr1));
+                        const uint32_t base = sdr1 & 0xFFFF0000u;
+                        const uint32_t bytes = ((sdr1 & 0x1FFu) + 1u) << 16;
+                        unsigned valid = 0, referenced = 0, changed = 0;
+                        std::map<uint32_t, unsigned> perBand;
+                        std::set<uint32_t> pages;
+                        for (uint32_t at = base; at < base + bytes; at += 8) {
+                            BusData w0 = 0, w1 = 0;
+                            if (!mac->machine().inspect(Address(at), 4, w0) ||
+                                !mac->machine().inspect(Address(at + 4), 4, w1) || !(uint32_t(w0) & 0x80000000u))
+                                continue;
+                            ++valid;
+                            if (uint32_t(w1) & 0x100u) ++referenced;
+                            if (uint32_t(w1) & 0x80u) ++changed;
+                            const uint32_t page = uint32_t(w1) >> 12;
+                            pages.insert(page);
+                            ++perBand[page >> 11];
+                        }
+                        std::printf("htab: sdr1 $%08X, %u KB at $%08X; %u valid, %u referenced, %u changed, "
+                                    "%zu distinct physical pages\n",
+                                    unsigned(sdr1), unsigned(bytes >> 10), unsigned(base), valid, referenced,
+                                    changed, pages.size());
+                        for (const auto& [band, n] : perBand)
+                            std::printf("  physical %3u-%3u MB: %u entries\n", band * 8, band * 8 + 8, n);
+                        break;
+                    }
+                    // `xlate ADDR`: a data address's physical one, as the 601 translates it now
+                    if (step.text == "xlate" || step.text == "xlateu") {
+                        uint32_t p = 0;
+                        auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get());
+                        if (ppc && ppc->get().cpu().lookUp(uint32_t(step.a), p))
+                            std::printf("xlate $%08llX -> physical $%08X\n", (unsigned long long)step.a, unsigned(p));
+                        else
+                            std::printf("xlate $%08llX -> not mapped\n", (unsigned long long)step.a);
+                        break;
+                    }
+                    // `peek ADDR N`: bytes through the system's mapping, `peekp` physical; "--" where nothing maps
+                    const bool physical = step.text == "physical";
+                    std::printf("peek%s $%08llX:", physical ? "p" : "", (unsigned long long)step.a);
+                    for (long long i = 0; i < step.b; ++i) {
+                        uint32_t v = 0;
+                        BusData d = 0;
+                        const bool ok = physical ? mac->machine().inspect(Address(step.a + i), 1, d)
+                                                 : mac->peekLogical(uint32_t(step.a + i), 1, v);
+                        if (physical) v = uint32_t(d);
+                        if (ok) std::printf(" %02X", unsigned(v & 0xFF));
+                        else std::printf(" --");
+                    }
+                    std::printf("\n");
+                    break;
+                }
+                case Step::Find: {
+                    // `find VALUE [BYTES]`: every word-aligned physical address holding VALUE
+                    const unsigned long long span = step.b > 0 ? (unsigned long long)step.b : 64ull << 20;
+                    const uint32_t want = uint32_t(step.a);
+                    unsigned hits = 0;
+                    for (unsigned long long p = 0; p + 4 <= span && hits < 64; p += 4) {
+                        BusData d = 0;
+                        if (!mac->machine().inspect(Address(p), 4, d) || uint32_t(d) != want) continue;
+                        std::printf("find $%08X at physical $%08llX\n", want, p);
+                        ++hits;
+                    }
+                    std::printf("find $%08X: %u hit(s)%s\n", want, hits, hits == 64 ? " (stopped at 64)" : "");
+                    break;
+                }
+                case Step::Button: mac->setMouseButton(step.a != 0); break;
+                case Step::Power: mac->powerKey(step.a != 0); break;
+                case Step::Panel: {
+                    const std::vector<std::string> buttons = mac->frontPanelButtons();
+                    if (step.a < 0 || size_t(step.a) >= buttons.size()) {
+                        std::printf("script: no panel button %lld on this machine (%zu)\n", step.a, buttons.size());
+                    } else {
+                        mac->frontPanelButton(unsigned(step.a), step.b != 0);
+                        std::printf("script: %s %s at instruction %llu\n", buttons[size_t(step.a)].c_str(),
+                                    step.b ? "down" : "up", ran);
+                    }
+                    break;
+                }
+                case Step::Key:
+                    if (step.b != 0) mac->key(uint8_t(step.a), true);
+                    if (step.b != 1) mac->key(uint8_t(step.a), false);
+                    break;
+                case Step::Say:
+                    std::printf("script:%s (instruction %llu, %.3f s)\n", step.text.c_str(), ran,
+                                double(s.now()) / r);
+                    break;
+                case Step::Shot: {
+                    DisplayFrame shown = mac->display();
+                    if (step.b == 1) {
+                        shown = DisplayFrame{};
+                        for (size_t c = 0; c < mac->slotCardCount(); ++c)
+                            if (mac->slotCardSlot(c) == unsigned(step.a)) shown = mac->slotCardDisplay(c);
+                    }
+                    if (writeFrameBitmap(step.text, shown))
+                        std::printf("script: wrote %s (%u x %u) at instruction %llu, %.3f s\n", step.text.c_str(),
+                                    shown.width, shown.height, ran, double(s.now()) / r);
+                    else
+                        std::printf("script: %s - nothing on that screen\n", step.text.c_str());
+                    break;
+                }
+                default: std::printf("script: a step a PowerPC machine does not run here\n"); break;
+                }
+            }
+            if (!serving || quitRequested) break;
+            awaitScript();
+        }
+        if (!serving) runTo(o.steps);
+        if (mac->processorHalted() && !stopSaid) {
+            std::printf("stopped at PC $%08X: %s\n", unsigned(mac->processorPc()), mac->stopReason().c_str());
+            report();
+        }
+        std::printf("ran %llu instructions, %.3f s of machine time, PC $%08X\n", ran,
+                    double(s.now()) / r, unsigned(mac->processorPc()));
+        if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get())) {
+            if (const uint64_t counted = ppc->get().cpu().idleInstructions())
+                std::printf("idle loop passes: %llu of those instructions counted without being run\n",
+                            static_cast<unsigned long long>(counted));
+            const Ppc601& cpu = ppc->get().cpu();
+            if (cpu.jit())
+                std::printf("translated blocks: %llu instructions in %llu blocks, %llu found changed, "
+                            "the code buffer emptied %llu times\n",
+                            static_cast<unsigned long long>(cpu.jitInstructions()),
+                            static_cast<unsigned long long>(cpu.jitBlocks()),
+                            static_cast<unsigned long long>(cpu.jitChanged()),
+                            static_cast<unsigned long long>(Ppc601Jit::clears()));
+            if (const L2Cache& l2 = ppc->get().l2Cache(); l2.fitted())
+                std::printf("l2 cache: %u KB, %llu lines allocated, %llu hits\n", unsigned(l2.bytes() / 1024),
+                            l2.allocations(), l2.hits());
+        }
+        if (const Egret* chip = mac->egretChip(); chip && chip->aheadInstructions())
+            std::printf("cuda ran %llu instructions ahead of the board, put back %llu times\n",
+                        chip->aheadInstructions(), chip->aheadSettles());
+        for (size_t i = 0; i < mac->slotCardCount(); ++i)
+            if (const HappyMacDisplayCard* d = mac->slotDisplayCard(i))
+                std::printf("display card in slot $%X: %u bits a pixel, rowBytes %u, clut 0 $%06X 1 $%06X "
+                            "127 $%06X 254 $%06X 255 $%06X\n",
+                            mac->slotCardSlot(i), d->bitsPerPixel(), unsigned(d->rowBytes()),
+                            unsigned(d->clutEntry(0)), unsigned(d->clutEntry(1)), unsigned(d->clutEntry(127)),
+                            unsigned(d->clutEntry(254)), unsigned(d->clutEntry(255)));
+        if (!o.audio.empty() && codecRate > 0 &&
+            writeWave16(o.audio, mixedSpeaker, unsigned(codecRate + 0.5)))
+            std::printf("wrote %s (%zu samples at %u Hz, 16-bit, the codec's two channels mixed)\n",
+                        o.audio.c_str(), mixedSpeaker.size(), unsigned(codecRate + 0.5));
+        if (!o.pramOut.empty()) {
+            std::vector<uint8_t> out(RealTimeClock::kParameterRamSize + RealTimeClock::kExtendedBytes, 0);
+            for (unsigned i = 0; i < RealTimeClock::kExtendedBytes; ++i)
+                out[RealTimeClock::kParameterRamSize + i] = mac->batteryParameterRam(i);
+            if (std::FILE* f = std::fopen(o.pramOut.c_str(), "wb")) {
+                std::fwrite(out.data(), 1, out.size(), f);
+                std::fclose(f);
+                std::printf("wrote the parameter RAM to %s\n", o.pramOut.c_str());
+            }
+        }
+        if (disk)
+            std::printf("DISK took %u command(s), the last $%02X; %u refused; %llu identify (%llu allowing "
+                        "disconnect, %llu extended)\n",
+                        disk->commandCount(), unsigned(disk->lastCommand()), disk->refusalCount(),
+                        disk->identifies(), disk->disconnectsAllowed(), disk->extendedMessages());
+        if (disk)
+            for (const auto& r : disk->recentCommands()) {
+                std::printf("      cdb");
+                for (uint8_t b : r.cdb) std::printf(" %02X", unsigned(b));
+                std::printf("%s\n", r.refused ? "  REFUSED" : "");
+            }
+        if (!o.diskOut.empty() && disk) {
+            std::string why;
+            if (disk->save(o.diskOut, &why)) std::printf("wrote the hard disk to %s\n", o.diskOut.c_str());
+            else std::printf("could not write the hard disk to %s: %s\n", o.diskOut.c_str(), why.c_str());
+        }
+        if (!o.screenshot.empty()) {
+            const DisplayFrame frame = mac->display();
+            if (writeFrameBitmap(o.screenshot, frame))
+                std::printf("wrote %s (%u x %u, %u bit(s) per pixel)\n", o.screenshot.c_str(),
+                            frame.width, frame.height, frame.bitsPerPixel);
+            else
+                std::printf("could not write %s: nothing on the screen\n", o.screenshot.c_str());
+        }
+        return 0;
     }
 
     M68000& cpu = mac->cpu();
@@ -757,7 +1572,7 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
     fileTag.setupMark = arena::used();
     // these hold the host's sockets or this run's stack, which a file cannot carry
     const char* noFileSnapshot = o.cable ? "--cable" : o.scsiCable ? "--scsi-cable"
-                               : !o.audio.empty() ? "--audio" : nullptr;
+                               : !o.audio.empty() ? "--audio" : !o.soundInput.empty() ? "--sound-input" : nullptr;
 
     // --serve: the snapshots, static so a restore keeps them
     struct Saved {
@@ -804,9 +1619,11 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
     struct Past { Address pc; uint16_t sr; uint32_t a7; };
     std::vector<Past> past(size_t(o.traceBack ? o.traceBack : 1));
     const unsigned long long stepLimit = serving ? ~0ull : o.steps;
+    // --no-idle-skip also keeps a microcontroller from running ahead, to compare against
+    if (o.noIdleSkip) mac->setMicrocontrollerRunAhead(false);
     // an idle loop's passes counted, not run, where no instrument looks at each
     // instruction; allocated here so a snapshot keeps it with its buffers
-    const bool idleSkip = !o.noIdleSkip && cpu.mc68040() && pace.multiplier() == 1 &&
+    const bool idleSkip = !o.noIdleSkip && cpu.mc68040() &&
                           o.trace == 0 && !o.reportAt && !o.traceBack;
     auto idle = std::make_unique<IdlePasses>();
     // the instruction count at which the detector looks next; in the block too,
@@ -1074,6 +1891,9 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                 char* end = nullptr;
                 for (unsigned long w = std::strtoul(p, &end, 16); end != p; w = std::strtoul(p, &end, 16)) {
                     if (!mac->machine().deposit(at, 2, BusData(w & 0xFFFFu))) break;
+                    // the 601's translated blocks check their words after a write they are told of
+                    if (auto* ppc = dynamic_cast<PowerMacintosh6100Host*>(mac.get()))
+                        ppc->get().cpu().memoryWritten(uint32_t(at), 2);
                     at += 2;
                     ++written;
                     p = end;
@@ -1167,6 +1987,9 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                 else
                     std::printf("script: could not write the hard disk to %s: %s\n", step.text.c_str(),
                                 disk ? why.c_str() : "there is no --disk");
+            } else if (step.kind == Step::Speed) {
+                pace.setMultiplier(unsigned(step.a));
+                std::printf("script: the processor at %ux its own speed\n", pace.multiplier());
             } else if (step.kind == Step::Hash) {
                 std::printf("script: machine memory hash %016llX over %zu bytes, at instruction %llu\n",
                             static_cast<unsigned long long>(arena::hash()), arena::used(), executed);
@@ -1189,11 +2012,15 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                     mix(f.pixels, size_t(f.bytesPerLine) * f.height);
                 std::printf("script: machine state hash %016llX (ram, registers, time, screen)\n",
                             static_cast<unsigned long long>(h));
+                printEgretHash(*mac);
             } else if (step.kind == Step::Debug) {
                 Log::debugEnabled() = step.a != 0;
                 std::printf("script: debug log %s\n", step.a ? "on" : "off");
             } else if (step.kind == Step::Quit) {
                 quitRequested = true;
+            } else if (step.kind == Step::Go) {
+                if (!nub) std::printf("go: needs --nub-host\n");
+                else if (!nub->go()) std::printf("go: the nub is not stopped\n");
             } else if (step.kind == Step::Watch) {
                 // `watch vector|syscall|after|times`: a list is replaced, not added to
                 char what[32] = "", list[320] = "";
@@ -1325,7 +2152,7 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
             break;
         }
         if (executed >= *idleLookAt) {
-            if (idle->look(cpu, mac->machine())) {
+            if (idle->look(cpu, mac->machine(), pace)) {
                 // within a script's run, or the run's own limit; none while a
                 // watch prints each exception or bus cycle
                 unsigned long long limit = stepLimit;
@@ -1336,8 +2163,8 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                     (writeWatchAt && writeWatchesLeft != 0))
                     limit = 0;
                 const unsigned long long budget = limit > executed + 1 ? limit - executed - 1 : 0;
-                const uint64_t n = idle->room(scheduler, ~Tick(0), budget);
-                idle->repeat(cpu, scheduler, n);
+                const uint64_t n = idle->room(scheduler, pace, ~Tick(0), budget);
+                idle->repeat(cpu, scheduler, pace, n);
                 executed += n * idle->passInstructions();
             }
             *idleLookAt = executed + idle->nextLookIn();
@@ -1421,6 +2248,9 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
     if (idle->repeated())
         std::printf("idle loop passes: %llu of those instructions counted without being run\n",
                     idle->repeated());
+    if (const Egret* chip = mac->egretChip(); chip && chip->aheadInstructions())
+        std::printf("cuda ran %llu instructions ahead of the board, put back %llu times\n",
+                    chip->aheadInstructions(), chip->aheadSettles());
     if (o.processorSpeed > 1)
         std::printf("EXPERIMENTAL faster processor: %llu instruction(s) at the machine's own "
                     "speed, near I/O\n", pace.nearIo());
@@ -1487,6 +2317,11 @@ inline int runHosted(const Options& o, RomImage rom, const MachineProfile& profi
                         unsigned(disk->refusedCommand()[0]), unsigned(disk->refusedSenseKey()),
                         unsigned(disk->refusedSenseCode()));
         std::printf("\n");
+        for (const auto& r : disk->recentCommands()) {
+            std::printf("      cdb");
+            for (uint8_t b : r.cdb) std::printf(" %02X", unsigned(b));
+            std::printf("%s\n", r.refused ? "  REFUSED" : "");
+        }
     }
     for (const auto& extra : extraDisks) {
         std::printf("DISK at ID %u took %u command(s), the last $%02X; %u refused",

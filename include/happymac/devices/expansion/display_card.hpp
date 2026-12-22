@@ -76,6 +76,7 @@ public:
     unsigned width() const { return width_; }
     unsigned height() const { return height_; }
     unsigned depthCode() const { return depth_; }
+    uint32_t clutEntry(unsigned i) const { return clut_[i & 0xFFu]; }
     unsigned maxDepthCode() const { return maxDepth_; }
     unsigned bitsPerPixel() const { return kBitsPerPixel[depth_]; }
     uint32_t rowBytes() const { return rowBytesAt(width_, depth_); }

@@ -21,6 +21,8 @@ public:
     AdbWire(Machine& machine, Signal& line);
 
     void addDevice(AdbDevice& device) { devices_.push_back(&device); }
+    // only a microcontroller reads the line: its events are quiet ones
+    void setQuiet(bool on) { quiet_ = on; }
 
     unsigned long long commands() const { return commands_; }
     unsigned long long talksAnswered() const { return talksAnswered_; }
@@ -49,6 +51,11 @@ private:
     void startTalk(AdbDevice& device, std::vector<uint8_t> data);
     void driveNextHalf();
     void finishListen();
+    template <typename F>
+    void after(Tick delay, F action, const char* name) {
+        if (quiet_) machine_.scheduler().scheduleQuietAfter(delay, std::move(action), name);
+        else machine_.scheduler().scheduleAfter(delay, std::move(action), name);
+    }
     Tick us(unsigned microseconds) const {
         return Tick(double(machine_.clock().masterRate()) * microseconds / 1e6);
     }
@@ -56,6 +63,7 @@ private:
     Machine& machine_;
     Signal& line_;
     int driver_ = 0;
+    bool quiet_ = false;
     std::vector<AdbDevice*> devices_;
 
     State state_ = State::Idle;

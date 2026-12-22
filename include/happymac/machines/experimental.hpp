@@ -65,6 +65,15 @@ struct ExperimentalMachine {
     std::vector<const char*> reasons;
 };
 
+// shown while the faster processor is ticked: a rom that times its processor sees it
+inline constexpr const char* kFasterProcessorWarningHeading = "Warning!";
+inline constexpr const char* kFasterProcessorWarning =
+    "The faster processor feature may cause some quirks to happen when doing certain actions! "
+    "This feature may unintentionally break certain functions/checks that require the machine "
+    "to run in real time (such issues include the machine reporting an incorrect BoxFlag due to "
+    "the ROM checks determining which one to use based on machine speed). It is recommended to "
+    "use this feature only when required.";
+
 inline constexpr const char* kExperimentalMachineHeading = "This machine is experimental!";
 inline constexpr const char* kExperimentalMachineLead =
     "This machine has been modelled/modified in a way that does not make it "

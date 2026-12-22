@@ -40,7 +40,7 @@ inline void writeBigEndian(uint8_t* p, unsigned size, BusData v) {
 class Ram : public Device {
 public:
     Ram(std::string name, size_t bytes)
-        : name_(std::move(name)), data_(bytes, 0) {}
+        : name_(std::move(name)), data_(bytes, 0) { storage_ = Storage::ReadWrite; }
 
     const std::string& name() const override { return name_; }
     bool isMemory() const override { return true; }  // Device::isMemory
@@ -68,7 +68,7 @@ private:
 class Rom : public Device {
 public:
     Rom(std::string name, std::vector<uint8_t> image)
-        : name_(std::move(name)), data_(std::move(image)) {}
+        : name_(std::move(name)), data_(std::move(image)) { storage_ = Storage::ReadOnly; }
     bool isMemory() const override { return true; }  // Device::isMemory
 
     const std::string& name() const override { return name_; }

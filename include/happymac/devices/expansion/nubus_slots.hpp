@@ -16,6 +16,7 @@
 
 namespace happymac {
 
+
 // a card for one slot: slot and declaration rom
 // board id 8 is the ethertalk nb; else the video card
 // no rom and a width: the display card (experimental)
@@ -80,6 +81,8 @@ public:
 
     // a slot the machine fills itself
     void reserve(unsigned slot) { reserved_.push_back(slot); }
+    // a card the machine cannot take
+    void refuse(unsigned slot) { refused_.push_back(slot); }
 
     // start every card's oscillator
     void start() {

@@ -735,10 +735,10 @@ std::optional<uint32_t> Volume::createFile(uint32_t folder, const NewFile& file,
         restore(std::move(before));
         return std::nullopt;
     }
-    put16(&r[kFilStBlk], data[0].start);
+    // filStBlk and filRStBlk stay zero, as Apple's HFS writes them (the
+    // books name them; Copland's catalog check refuses a record without)
     put32(&r[kFilLgLen], uint32_t(file.data.size()));
     put32(&r[kFilPyLen], dataPhysical);
-    put16(&r[kFilRStBlk], rsrc[0].start);
     put32(&r[kFilRLgLen], uint32_t(file.resource.size()));
     put32(&r[kFilRPyLen], rsrcPhysical);
     putExtents(&r[kFilExtRec], data);

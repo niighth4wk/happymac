@@ -55,7 +55,7 @@ void AdbWire::fallingEdge(Tick now) {
                 d->serviceRequestEnabled()) {
                 srqDriving_ = true;
                 line_.drive(driver_, false);
-                machine_.scheduler().scheduleAfter(
+                after(
                     us(kServiceRequestUs),
                     [this] {
                         srqDriving_ = false;
@@ -102,7 +102,7 @@ void AdbWire::risingEdge(Tick now, Tick low) {
         if (low > us(kBitLowMaxUs)) { state_ = State::Idle; return; }
         listenBits_.push_back(low < us(kOneZeroSplitUs));
         const uint64_t generation = ++listenGeneration_;
-        machine_.scheduler().scheduleAfter(
+        after(
             us(kListenEndUs),
             [this, generation] {
                 if (generation == listenGeneration_ &&
@@ -145,7 +145,7 @@ void AdbWire::commandComplete() {
         std::vector<uint8_t> data = target->talk(reg);
         if (data.empty()) return;            // "times out"
         state_ = State::Talking;
-        machine_.scheduler().scheduleAfter(
+        after(
             us(kTurnaroundUs),
             [this, target, data] { startTalk(*target, data); }, "ADB talk");
     }
@@ -178,7 +178,7 @@ void AdbWire::driveNextHalf() {
     const auto [level, duration] = talk_[talkAt_++];
     line_.drive(driver_, level);
     if (duration == 0) { state_ = State::Idle; return; }
-    machine_.scheduler().scheduleAfter(us(duration),
+    after(us(duration),
                                        [this] { driveNextHalf(); },
                                        "ADB talk bit");
 }
