@@ -3,57 +3,15 @@
 
 #include "happymac/cpu/ppc/ppc601.hpp"
 
-#include "ppc601_internal.hpp"
+#include "ppc_float.hpp"
 
 namespace happymac {
 
 using namespace ppc;
 
 namespace {
-
-// --- the double format ---
-constexpr uint64_t kSign = 1ull << 63;
-constexpr unsigned kFractionBits = 52;
-constexpr uint32_t kExponentMask = 0x7FF;
-// a single's word[2-31] sits at bits 5-34 of a double (601UM 3.5.9.1)
-constexpr unsigned kSingleLowShift = 29;
-constexpr uint32_t kSingleLow = 0x3FFFFFFFu;
-// stfs stores without denormalizing above this exponent (601UM 3.5.10.1)
-constexpr uint32_t kStoreNormalExponent = 896;
-// and denormalizes from this one up to 896
-constexpr uint32_t kStoreDenormalExponent = 874;
-constexpr int kSingleMinExponent = -126;
-constexpr int kDoubleBias = 1023;
 // mffs: bits 0-31 of frD on the 601 (601UM mffs)
 constexpr uint64_t kMffsHigh = 0xFFF80000ull << 32;
-
-// lfs: a single as the 601 converts it to double (601UM 3.5.9.1)
-uint64_t singleToDouble(uint32_t word) {
-    const uint64_t top = word >> 30;  // word[0-1]
-    const uint32_t exponent = (word >> 23) & 0xFF;
-    const uint64_t low = uint64_t(word & kSingleLow) << kSingleLowShift;
-    if (exponent > 0 && exponent < 255) {
-        // word[1] then three copies of its complement
-        const uint64_t notBit1 = ((word >> 30) & 1) ? 0 : 7;
-        return (top << 62) | (notBit1 << 59) | low;
-    }
-    if (exponent == 255 || (word & 0x7FFFFF) == 0) {
-        // infinity, nan and zero: three copies of word[1]
-        const uint64_t bit1 = ((word >> 30) & 1) ? 7 : 0;
-        return (top << 62) | (bit1 << 59) | low;
-    }
-    // a denormalized single, normalized
-    int exp = kSingleMinExponent;
-    uint64_t fraction = word & 0x7FFFFF;  // 0.word[9-31], binary point above bit 22
-    while (!(fraction & (1u << 23))) {
-        fraction <<= 1;
-        --exp;
-    }
-    fraction &= 0x7FFFFF;
-    return (uint64_t(word >> 31) << 63) | (uint64_t(exp + kDoubleBias) << kFractionBits) |
-           (fraction << (kFractionBits - 23));
-}
-
 }  // namespace
 
 // --- the fpscr ---
@@ -130,23 +88,10 @@ void Ppc601::floatTransfer(unsigned kind, uint32_t ea, unsigned s) {
     case 1: f_[s] = loadDouble(ea); return;
     case 2: {
         checkFloatAccess(ea, 4);
-        const uint64_t x = f_[s];
-        const uint32_t exponent = uint32_t(x >> kFractionBits) & kExponentMask;
-        if (exponent > kStoreNormalExponent || (x & ~kSign) == 0) {
-            // word[0-1] = frS[0-1], word[2-31] = frS[5-34] (601UM 3.5.10.1)
-            store(ea, 4, (uint32_t(x >> 62) << 30) | (uint32_t(x >> kSingleLowShift) & kSingleLow));
-            return;
-        }
         // 601UM 3.5.10.1 leaves a smaller exponent's result undefined
-        if (exponent < kStoreDenormalExponent) notBuilt("stfs of a value too small for a single");
-        int exp = int(exponent) - kDoubleBias;
-        uint64_t fraction = (1ull << kFractionBits) | (x & ((1ull << kFractionBits) - 1));
-        while (exp < kSingleMinExponent) {
-            fraction >>= 1;
-            ++exp;
-        }
-        // word[1-8] = 0, word[9-31] = frac[1-23]
-        store(ea, 4, (uint32_t(x >> 63) << 31) | (uint32_t(fraction >> (kFractionBits - 23)) & 0x7FFFFFu));
+        uint32_t word = 0;
+        if (!doubleToSingle(f_[s], word)) notBuilt("stfs of a value too small for a single");
+        store(ea, 4, word);
         return;
     }
     default: storeDouble(ea, f_[s]); return;

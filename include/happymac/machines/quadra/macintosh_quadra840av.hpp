@@ -29,6 +29,7 @@
 #include "happymac/devices/scsi/scsi_bus.hpp"
 #include "happymac/devices/system/via.hpp"
 #include "happymac/devices/expansion/muni.hpp"
+#include "happymac/devices/expansion/nubus_slots.hpp"
 #include "happymac/devices/floppy/new_age.hpp"
 #include "happymac/devices/controllers/ymca.hpp"
 #include "happymac/core/log.hpp"
@@ -182,6 +183,7 @@ public:
     bool supplyOn() const { return supply_.on(); }
 
     void resetDevices() {
+        cards_.reset();
         via1_.reset(true);  via1_.reset(false);
         ymca_.reset(true);  ymca_.reset(false);
         civic_.reset(true); civic_.reset(false);
@@ -197,6 +199,7 @@ public:
 
     void powerOn() {
         resetDevices();
+        cards_.start();
         // the mca maps rom at 0 until its first access (DN ch. 2)
         machine_.decoder().setMode(MapMode::Overlay);
         machine_.setResetOutput([this] { resetDevices(); });
@@ -238,6 +241,17 @@ public:
         ethernetProm_.program(ethernetPromImage(station));
     }
     void connectMonitor(const Monitor& m) { civic_.connectMonitor(m); }
+    // fit nubus cards before power-on: slots $C-$E, the 660av $C alone (DN ch. 2)
+    // an empty slot ends in muni's bus error
+    void fitSlotCards(const std::vector<NuBusFit>& fits) {
+        const unsigned count = board_ == Board::Quadra840av ? 3u : 1u;
+        cards_.fit(machine_, fits, kFirstNuBusSlot, count,
+                   [this](unsigned i) -> Signal& { return *slotIrqLines_[i]; });
+        // the 660av's muni is on the adapter a card needs
+        if (board_ == Board::Centris660av && cards_.occupied(kFirstNuBusSlot)) addMuniRule();
+    }
+    NuBusCardSet& slotCards() { return cards_; }
+    static constexpr unsigned kFirstNuBusSlot = 0xC;
 
     // civic's frame through sebastian's clut; null while casio is stopped
     const uint8_t* screenPixels() const {
@@ -391,18 +405,9 @@ private:
         autovectorRule.termination = Termination::Vpa;
         d.addRule(autovectorRule);
 
-        auto io = [&](const char* name, Address base, Address span, Device* device, Address select,
-                      Termination how, unsigned portBytes) {
-            DecodeRule r;
-            r.name = name;
-            r.significant = kIoCompare & ~(span - 1u);
-            r.match = base;
-            r.select = select;
-            r.modes = MapMode::Any;
-            r.device = device;
-            r.termination = how;
-            r.portBytes = portBytes;
-            d.addRule(r);
+        auto io = [this](const char* name, Address base, Address span, Device* device, Address select,
+                         Termination how, unsigned portBytes) {
+            addIoRule(name, base, span, device, select, how, portBytes);
         };
         // vram first: its megabytes are inside the i/o block
         // an unfitted second megabyte ends with nothing driven
@@ -444,10 +449,27 @@ private:
             io("Endeavor", kEndeavorBase, 0x400, &endeavor_, 0x3F, Termination::Dtack, 1);
         else
             io("Clifton", kEndeavorBase, 0x400, &clifton_, 0x3F, Termination::Dtack, 1);
-        // muni on the 840av only; the 660av's nubus adapter is not offered
-        if (board_ == Board::Quadra840av)
-            io("MUNI", kMuniBase, Muni::kBlockBytes, &muni_, Muni::kBlockBytes - 1u,
-               Termination::Dtack, 4);
+        // muni on the 840av's board; the 660av's comes with its nubus adapter
+        if (board_ == Board::Quadra840av) addMuniRule();
+    }
+
+    void addMuniRule() {
+        addIoRule("MUNI", kMuniBase, Muni::kBlockBytes, &muni_, Muni::kBlockBytes - 1u,
+                  Termination::Dtack, 4);
+    }
+
+    void addIoRule(const char* name, Address base, Address span, Device* device, Address select,
+                   Termination how, unsigned portBytes) {
+        DecodeRule r;
+        r.name = name;
+        r.significant = kIoCompare & ~(span - 1u);
+        r.match = base;
+        r.select = select;
+        r.modes = MapMode::Any;
+        r.device = device;
+        r.termination = how;
+        r.portBytes = portBytes;
+        machine_.decoder().addRule(r);
     }
 
     uint8_t cudaPortLevel(unsigned port) const {
@@ -583,6 +605,11 @@ private:
                             [this](uint32_t a, unsigned bytes) { return uint32_t(machine_.read(a, bytes)); });
         // civic's vbl is slot 0's
         psc_.attachSlotLine(6, [this] { return civic_.vblRequest(); });
+        // bits 3-5: slots $C-$E's /NMRQ (PSCEqu.a)
+        for (unsigned i = 0; i < slotIrqLines_.size(); ++i) {
+            psc_.attachSlotLine(3 + i, [this, i] { return !slotIrqLines_[i]->level(); });
+            slotIrqLines_[i]->observe([this](bool) { updateInterruptLines(); });
+        }
 
         // new age: INT on VIA2 bit 5, data on the psc's channel 3
         newAge_.attachDrive(0, &internalDrive_);
@@ -823,6 +850,13 @@ private:
         explicit RamDecode(MacintoshQuadra840avFamily& m) : mac(m) {}
         const std::string& name() const override { return name_; }
         bool isMemory() const override { return true; }  // Device::isMemory
+        uint8_t* lineAt(Address a, bool write) override {
+            const unsigned unit = unsigned(a / Ymca::kChunk);
+            const int bank = mac.ymca_.bankFor(unit);
+            Ram* r = bank < 0 ? nullptr : mac.ymca_.dram(unsigned(bank));
+            return r ? r->lineAt(Address((mac.ymca_.offsetFor(unit) + a % Ymca::kChunk) % r->size()), write)
+                     : nullptr;
+        }
         void access(BusCycle& c, Address a) override {
             const unsigned unit = unsigned(a / Ymca::kChunk);
             const int bank = mac.ymca_.bankFor(unit);
@@ -936,6 +970,10 @@ private:
     bool sixtyHertzHigh_ = true;
     bool sixtyHertzRunning_ = false;
     std::function<void()> sixtyHertzTick_;
+    std::array<Signal*, 3> slotIrqLines_{&machine_.addSignal("/NMRQ.C", Combine::WiredAnd, true),
+                                         &machine_.addSignal("/NMRQ.D", Combine::WiredAnd, true),
+                                         &machine_.addSignal("/NMRQ.E", Combine::WiredAnd, true)};
+    NuBusCardSet cards_;
     Signal& pfwLine_ = machine_.addSignal("SHUTDOWN_ENABLE", Combine::Exclusive, true);
     int pfwDriver_ = 0;
     PowerSupply supply_{machine_, false};

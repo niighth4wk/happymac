@@ -79,7 +79,8 @@ Mc68040Mmu::AtcEntry& Mc68040Mmu::insert(Atc& atc, Address logical,
     for (AtcEntry& e : set)
         if (!e.valid) { slot = &e; break; }
     if (slot == nullptr) slot = &set[atc.counter & (kAtcWays - 1u)];
-    ++generation_;
+    if (slot->valid) forgetPage(atc, slot->logicalPage);
+    forgetPage(atc, page);
     AtcEntry& e = *slot;
     e.valid = true;
     e.supervisor = supervisor;
@@ -230,10 +231,10 @@ Mc68040Mmu::Translation Mc68040Mmu::translateUncached(Address logical,
     const unsigned shift = pageShift();
     const Address offset = logical & ((Address(1) << shift) - 1u);
     Memo& memo = memoFor(unit, logical >> shift);
-    if (unit == Unit::Instruction) ++imemoWrites_;
     // a page that maps to itself, remembered without the atc
     auto rememberIdentity = [&](bool writable) {
         memo.generation = generation_;
+        memo.number = ++memosWritten_;
         memo.logicalPage = logical >> shift;
         memo.physicalPage = logical >> shift;
         memo.supervisor = supervisor;
@@ -283,6 +284,7 @@ Mc68040Mmu::Translation Mc68040Mmu::translateUncached(Address logical,
     t.cacheMode = e->cacheMode;
     t.userAttributes = e->userAttributes;
     memo.generation = generation_;
+    memo.number = ++memosWritten_;
     memo.logicalPage = logical >> shift;
     memo.physicalPage = e->physicalPage;
     memo.supervisor = supervisor;

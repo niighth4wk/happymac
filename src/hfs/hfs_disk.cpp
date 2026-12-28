@@ -54,9 +54,7 @@ constexpr unsigned kModeByte = 15;
 bool readAll(const std::string& path, std::vector<uint8_t>* out) {
     std::FILE* f = openFile(path, "rb");
     if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    const long length = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    const int64_t length = fileLength(f);
     if (length < 0) { std::fclose(f); return false; }
     out->resize(size_t(length));
     const size_t got = std::fread(out->data(), 1, out->size(), f);

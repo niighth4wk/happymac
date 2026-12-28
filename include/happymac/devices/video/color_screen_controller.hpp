@@ -1,8 +1,9 @@
-// color_screen_controller.hpp - the duo 270c's color screen controller
-// references: PowerBook Duo 270c and 280 Developer Notes; PowerBook 190 Developer Note; Duo 270c ROM CSC driver
+// color_screen_controller.hpp - the color screen controller, and the powerbook 5300's enhanced one
+// references: PowerBook Duo 270c and 280 Developer Notes; PowerBook 190 and 5300 Developer Notes; the CSC drivers in the Duo 270c's and 5300's ROMs
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <functional>
@@ -25,6 +26,8 @@ public:
     static constexpr unsigned kHeight = 480;
     // DN: "256K by 16 maximum"
     static constexpr size_t kVideoRamBytes = 512u * 1024u;
+    // the enhanced csc's (5300 DN ch. 2)
+    static constexpr size_t kEnhancedVideoRamBytes = 1024u * 1024u;
     // the gsc's frame period, borrowed
     static constexpr unsigned kFramePeriodUs = 16320;
     static constexpr size_t kRegisterBytes = 0x2000;
@@ -46,8 +49,9 @@ public:
 
     using RegisterHook = std::function<void(Address offset, AccessKind, uint32_t value)>;
 
-    explicit ColorScreenController(Machine& machine)
-        : machine_(machine), regs_(*this), frame_(size_t(kWidth) * kHeight, 0xFF000000u) {}
+    explicit ColorScreenController(Machine& machine, size_t videoRamBytes = kVideoRamBytes)
+        : machine_(machine), vram_("Video RAM", videoRamBytes), regs_(*this),
+          frame_(size_t(kWidth) * kHeight, 0xFF000000u) {}
 
     Ram& videoRam() { return vram_; }
     Device& registers() { return regs_; }
@@ -61,15 +65,21 @@ public:
     }
     void setPowered(bool on) { powered_ = on; }
     // the panel: identity, lines, colour; gray panels skip the clut
-    void setPanel(uint8_t id, unsigned lines, bool colour) {
+    void setPanel(uint8_t id, unsigned lines, bool colour, unsigned width = kWidth) {
         panelId_ = id;
         panelLines_ = lines;
+        panelWidth_ = width;
         colourPanel_ = colour;
+        frame_.assign(size_t(width) * std::max(lines, kHeight), 0xFF000000u);
+        drawnBits_ = 0;
     }
     unsigned panelLines() const { return panelLines_; }
-    // +0 chip identity: 0 on the duos, 1 on the 190
+    unsigned panelWidth() const { return panelWidth_; }
+    // +0 chip identity: 0 on the duos, 1 on the 190; bits 7-4 set on the enhanced csc
     static constexpr Address kChipId = 0x00;
+    static constexpr uint8_t kEnhancedChipIds = 0xF0;
     void setChipId(uint8_t id) { chipId_ = id; }
+    bool enhanced() const { return (chipId_ & kEnhancedChipIds) != 0; }
     void reset() {
         file_.fill(0);
         clutWrite_ = clutRead_ = 0;
@@ -78,7 +88,7 @@ public:
     }
     unsigned long long frameCount() const { return frames_; }
 
-    // 0xFFRRGGBB, 640 x 480
+    // 0xFFRRGGBB, a panel's width by its lines
     const uint32_t* frame() const { return frame_.data(); }
     uint8_t reg(Address offset) const { return offset < kRegisterBytes ? file_[offset] : 0; }
     // depth register to bits, 0 if unused
@@ -154,7 +164,7 @@ private:
     void scan() {
         const unsigned bits = bitsPerPixel();
         if (powered_ && bits != 0) render(bits);
-        else std::fill(frame_.begin(), frame_.end(), 0xFF000000u);
+        else darken();
         ++frames_;
         pending_ = true;
         updateInterrupt();
@@ -162,9 +172,10 @@ private:
     }
 
     void render(unsigned bits);
+    void darken();
 
     Machine& machine_;
-    Ram vram_{"Video RAM", kVideoRamBytes};
+    Ram vram_;
     Registers regs_;
     std::array<uint8_t, kRegisterBytes> file_{};
     std::array<uint8_t, 256 * 3> clut_{};
@@ -172,6 +183,10 @@ private:
     unsigned writePhase_ = 0, readPhase_ = 0;
     bool pending_ = false, asking_ = false;
     std::vector<uint32_t> frame_;
+    // what the frame was drawn from: a line that has not changed is not drawn again
+    std::vector<uint8_t> drawnVram_;
+    std::array<uint8_t, 256 * 3> drawnClut_{};
+    unsigned drawnBits_ = 0;  // 0: dark
     RegisterHook hook_;
     std::function<void(bool)> interrupt_;
     Tick period_ = 0;
@@ -179,21 +194,38 @@ private:
     unsigned long long frames_ = 0;
     uint8_t panelId_ = kColourActiveMatrixPanel;
     uint8_t chipId_ = 0;
-    unsigned panelLines_ = kHeight;
+    unsigned panelLines_ = kHeight, panelWidth_ = kWidth;
     bool colourPanel_ = true;
 };
 
-// indexed pixel v looks up v << (8 - bits)
+inline void ColorScreenController::darken() {
+    if (drawnBits_) std::fill(frame_.begin(), frame_.end(), 0xFF000000u);
+    drawnBits_ = 0;
+}
+
+// indexed pixel v looks up v << (8 - bits); the enhanced chip repeats v across the
+// index (SetEntries picks its table by the chip identity)
 inline void ColorScreenController::render(unsigned bits) {
     const uint8_t* m = vram_.data();
-    const unsigned rowBytes = kWidth * bits / 8;
-    const unsigned lines = bits == 16 && panelLines_ > 400u ? 400u : panelLines_;
+    const unsigned rowBytes = panelWidth_ * bits / 8;
+    // 512 KB holds 400 lines of thousands
+    const unsigned lines = size_t(rowBytes) * panelLines_ > vram_.size() ? 400u : panelLines_;
     const unsigned top = (panelLines_ - lines) / 2;
-    std::fill(frame_.begin(), frame_.end(), 0xFF000000u);
+    const unsigned spread = bits >= 8 ? 1u : enhanced() ? 255u / ((1u << bits) - 1u) : 1u << (8 - bits);
+    const bool all = bits != drawnBits_ || clut_ != drawnClut_ || drawnVram_.size() != vram_.size();
+    if (all) {
+        darken();
+        drawnVram_.resize(vram_.size());
+        drawnClut_ = clut_;
+        drawnBits_ = bits;
+    }
     for (unsigned y = 0; y < lines; ++y) {
         const uint8_t* row = m + size_t(y) * rowBytes;
-        uint32_t* out = &frame_[size_t(y + top) * kWidth];
-        for (unsigned x = 0; x < kWidth; ++x) {
+        uint8_t* drawn = &drawnVram_[size_t(y) * rowBytes];
+        if (!all && std::memcmp(row, drawn, rowBytes) == 0) continue;
+        std::memcpy(drawn, row, rowBytes);
+        uint32_t* out = &frame_[size_t(y + top) * panelWidth_];
+        for (unsigned x = 0; x < panelWidth_; ++x) {
             if (bits == 16) {
                 const unsigned p = unsigned(row[x * 2] << 8) | row[x * 2 + 1];
                 const unsigned r = (p >> 10) & 31u, g = (p >> 5) & 31u, b = p & 31u;
@@ -209,7 +241,7 @@ inline void ColorScreenController::render(unsigned bits) {
                 out[x] = 0xFF000000u | (level << 16) | (level << 8) | level;
                 continue;
             }
-            const uint8_t* e = &clut_[size_t(v << (8 - bits)) * 3];
+            const uint8_t* e = &clut_[size_t(v * spread) * 3];
             out[x] = 0xFF000000u | (uint32_t(e[0]) << 16) | (uint32_t(e[1]) << 8) | e[2];
         }
     }

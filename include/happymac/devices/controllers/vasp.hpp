@@ -45,7 +45,9 @@ public:
     const Monitor& monitor() const { return *monitor_; }
     uint8_t senseCode() const { return monitor_->standard & 7u; }
 
-    // video timing (DN figures 1-2, 1-3); vga not modelled
+    static constexpr uint8_t kSenseVga = 3;  // the code the rom gives its vga sResource
+
+    // video timing (DN figures 1-2 to 1-4)
     struct Timing {
         double dotClock;
         unsigned lineDots, frameLines, visibleLines, visibleDots;
@@ -53,6 +55,8 @@ public:
     const Timing& timing() const {
         static constexpr Timing k512{15'667'200.0, 640, 407, 384, 512};
         static constexpr Timing k640{31'334'400.0, 896, 525, 480, 640};
+        static constexpr Timing kVga{25'175'000.0, 800, 525, 480, 640};
+        if (senseCode() == kSenseVga) return kVga;
         if (monitor_->width == 640 && monitor_->height == 480) return k640;
         return k512;
     }

@@ -16,6 +16,7 @@ void Egret::reset() {
     // reset clears the ddrs and irq latch (K3 7.3.2)
     ddr_.fill(0);
     irqLatched_ = false;
+    irqLevel_ = !pins_.irqLevel || pins_.irqLevel();
     // the firmware writes clock and interrupts before use
     clock_ = 0;
     tick_ = 0;
@@ -97,6 +98,14 @@ void Egret::drive(unsigned p) {
     if (pins_.portDriven) pins_.portDriven(p, ddr_[p], latch_[p]);
 }
 
+bool Egret::heldDrivesShow() const {
+    for (unsigned p = 0; p < kPorts; ++p) {
+        const uint32_t mask = uint32_t(unseen_[p]) << 8 | unseen_[p];
+        if ((heldDrives_ >> p & 1u) && (((uint32_t(ddr_[p]) << 8 | latch_[p]) ^ driven_[p]) & ~mask)) return true;
+    }
+    return false;
+}
+
 void Egret::flushDrives() {
     const uint8_t held = heldDrives_;
     heldDrives_ = 0;
@@ -161,8 +170,10 @@ void Egret::carryOut(uint64_t unit, unsigned readAt, unsigned writeAt) {
     bool flushing = false;
     if (heldDrives_) {
         if (writeAt > readAt) {
-            flush_ = scheduler_->scheduleQuietAfter(ticksPerFastCycle_ * unit * (writeAt - readAt),
-                                               [this] { flushDrives(); }, "Egret write");
+            const Tick delay = ticksPerFastCycle_ * unit * (writeAt - readAt);
+            auto land = [this] { flushDrives(); };
+            flush_ = heldDrivesShow() ? scheduler_->scheduleShownAfter(delay, land, "Egret write")
+                                      : scheduler_->scheduleQuietAfter(delay, land, "Egret write");
             flushing = true;
         } else {
             flushDrives();
@@ -186,8 +197,8 @@ void Egret::setRunAhead(bool on) {
 }
 
 bool Egret::mayRunAhead() const {
-    // never past an instrument, nor an irq pin something else drives
-    return runAheadOn_ && scheduler_ && !ramHook_ && !cpu_.hooked() && !pins_.irqLevel;
+    // never past an instrument
+    return runAheadOn_ && scheduler_ && !ramHook_ && !cpu_.hooked();
 }
 
 bool Egret::writesPortNext() {
@@ -248,10 +259,8 @@ void Egret::runAhead(Tick begin) {
     next_ = scheduler_->scheduleQuiet(b, [this] { beginInstruction(); }, "Egret");
 }
 
-// back to the board's time: the run's start again, and its instructions up
-// to now run once more with the pins they read then. an instruction whose
-// read falls on this very tick ran before what changes now, as an event due
-// now runs before the processor's access
+// back to the run's start, then forward again to now with the pins read then;
+// an instruction due on this very tick ran before the change
 void Egret::settle() {
     if (!ahead_) return;
     ahead_ = false;
@@ -287,7 +296,7 @@ void Egret::settle() {
 void Egret::irqChanged() {
     settle();
     // irq is negative-edge sensitive; an edge latches
-    const bool level = irqPinHigh();
+    const bool level = !pins_.irqLevel || pins_.irqLevel();
     if (irqLevel_ && !level) irqLatched_ = true;
     irqLevel_ = level;
 }

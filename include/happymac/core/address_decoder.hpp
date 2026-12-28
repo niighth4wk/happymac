@@ -181,6 +181,31 @@ public:
         return false;
     }
 
+    // a line of plain storage, for a burst answered at once; what the cycles would
+    // leave here is left, and nullptr with nothing changed asks for the cycles
+    uint8_t* lineAt(Address base, bool write) {
+        if (translate_ || (overlayExitArmed_ && mode_ == MapMode::Overlay)) return nullptr;
+        if (bucketStart_.empty()) buildIndex();
+        constexpr Address kWithin = Device::kLineBytes - 1u;
+        const Address bucket = base >> 16;
+        const uint32_t end = bucketStart_[bucket + 1u];
+        for (uint32_t k = bucketStart_[bucket]; k < end; ++k) {
+            const DecodeRule& r = rules_[bucketRules_[k]];
+            if (r.significant & kWithin) return nullptr;
+            if (!r.matches(base, mode_) || r.acknowledgeOnly) continue;
+            if (!r.device || r.io || !r.memory || (r.portBytes != 0 && r.portBytes < 4u) ||
+                (r.select & kWithin) != kWithin || r.termination != Termination::Dtack)
+                return nullptr;
+            uint8_t* const line = r.device->lineAt(r.deviceAddress(base), write);
+            if (line) {
+                lastAccessIo_ = false;
+                lastAccessMemory_ = true;
+            }
+            return line;
+        }
+        return nullptr;
+    }
+
 private:
     void presentDecoded(BusCycle& cycle) {
         if (overlayExitArmed_ && mode_ == MapMode::Overlay &&

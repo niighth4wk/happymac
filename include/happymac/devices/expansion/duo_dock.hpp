@@ -44,6 +44,7 @@ public:
         video_.readFilter = [this](Address a, uint8_t v) { return readFilter(a, v); };
         video_.writeObserver = [this](Address a, uint8_t v) { writeObserver(a, v); };
         video_.setSlotLines(kSlotCLine | kSlotDLine, 0);
+        video_.answerForBothBanks();
     }
 
     // dock the duo with this rom; once, before attach
@@ -79,7 +80,7 @@ public:
         rule("Duo Dock declaration ROM", kRomBase, ~Address(kRomBytes - 1),
              Address(kRomBytes - 1), &rom_, 0);
         rule("Video RAM (slot E)", ExternalVideoController::kVideoRamBase,
-             ~Address(video_.videoRamWindow() - 1), Address(video_.videoRamWindow() - 1),
+             ~Address(video_.decodedVideoRam() - 1), Address(video_.decodedVideoRam() - 1),
              &video_.videoRam(), 0);
         // the scc, as the duo's combo lays it out
         rule("SCC (Duo Dock)", kSccBase & ~kIgnoredLines, 0xFFFFE000u & ~kIgnoredLines,

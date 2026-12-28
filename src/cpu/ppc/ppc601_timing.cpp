@@ -59,11 +59,12 @@ constexpr uint8_t kCr0 = 1, kXerRead = 2, kXerWrite = 4, kIndexed = 8, kLinked =
 // gpr slots past the registers: always ready; written, never read; the xer
 constexpr uint8_t kNoRegister = 32, kDiscard = 33, kXerSlot = 34, kLrSlot = 35, kCtrSlot = 36;
 constexpr uint8_t kNoField = 8;  // a cr slot written, never read
+constexpr unsigned kPrecise = 0x80;  // in a key: a precise floating-point exception mode
 }  // namespace
 
 // --- the stages ---
 
-void Ppc601::stall(uint64_t clocks) {
+void Ppc601::stallTiming(uint64_t clocks) {
     Timing& t = timing_;
     t.clock += clocks;
     t.ie = std::max(t.ie, t.clock);
@@ -106,7 +107,7 @@ uint64_t Ppc601::issueFloat(uint64_t ready, unsigned cycles, bool rc) {
     if (++t.fpNext == kFloatAhead) t.fpNext = 0;
     dispatched(t.ie ? t.ie - 1 : 0);
     // rc=1, or the precise exception mode, synchronizes the iu with the fpu (7.3.1.4.4)
-    if (rc || (msr_ & (msr601::kFE0 | msr601::kFE1))) t.ie = std::max(t.ie, done);
+    if (rc || (timeKey_ & kPrecise)) t.ie = std::max(t.ie, done);
     if (rc) t.crForBranch[1] = t.crForIu[1] = done;
     t.clock = max3(t.clock, t.ie, f);
     return f;
@@ -139,11 +140,7 @@ void Ppc601::timeInstruction(const TimingOp& op) {
     Timing& t = timing_;
     if (op.form == kGeneric) {
         // every write lands in a slot, the unused ones in kDiscard, so nothing branches
-        unsigned n = op.cycles;
-        if (op.bytes) {
-            const uint32_t base = op.base < kNoRegister ? r_[op.base] : 0;
-            n += crossing(base + ((op.flags & kIndexed) ? r_[op.index] : uint32_t(int32_t(op.displacement))), op.bytes);
-        }
+        const unsigned n = op.cycles + timeKey_;
         const uint64_t s = issueInteger(max3(t.gpr[op.s1], t.gpr[op.s2], t.gpr[op.s3]), n, op.iwa);
         t.gpr[op.update] = s + n;
         t.gpr[op.dst] = s + n + op.use;
@@ -310,6 +307,38 @@ Ppc601::TimingOp Ppc601::describeTiming(uint32_t w) {
     }
 }
 
+// what the model asks of a word besides the pipeline
+unsigned Ppc601::timingKey(const TimingOp& op) const {
+    if (op.form == kGeneric) {
+        if (op.bytes < 2) return 0;
+        const uint32_t base = op.base < kNoRegister ? r_[op.base] : 0;
+        return crossing(base + ((op.flags & kIndexed) ? r_[op.index] : uint32_t(int32_t(op.displacement))), op.bytes);
+    }
+    const uint32_t w = op.word;
+    const unsigned code = opcode(w), a = rA(w), x = xo10(w);
+    const unsigned precise = (msr_ & (msr601::kFE0 | msr601::kFE1)) ? kPrecise : 0;
+    if (code == 46 || code == 47) return ((a ? r_[a] : 0) + uint32_t(simm(w))) & 3u ? 1 : 0;
+    if (code >= 48 && code <= 55)
+        return crossing((((code & 1) || a) ? r_[a] : 0) + uint32_t(simm(w)), (code & 2) ? 8 : 4) | precise;
+    if (code == 59 || code == 63) return precise;
+    if (code != 31) return 0;
+    switch (x) {
+    case 533: case 661: return xer_ & 0x7Fu;  // lswx stswx
+    case 146: return (fpscr_ & kFex) != 0;    // mtmsr
+    case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: {
+        const unsigned step = (x - 535) >> 5;
+        return crossing((((step & 1) || a) ? r_[a] : 0) + r_[rB(w)], (step & 2) ? 8 : 4) | precise;
+    }
+    default: break;
+    }
+    const uint32_t v = r_[rB(w)];
+    switch (x & 0x1FF) {
+    case 235: case 75: case 107: return shortMultiplier(v) ? 0 : 1;
+    case 11: return (v >> 31) ? 2 : shortMultiplier(v) ? 0 : 1;
+    default: return 0;
+    }
+}
+
 void Ppc601::timeSlowly(uint32_t w) {
     Timing& t = timing_;
     const unsigned op = opcode(w), d = rD(w), a = rA(w), b = rB(w);
@@ -329,8 +358,8 @@ void Ppc601::timeSlowly(uint32_t w) {
         return s;
     };
     auto setsXer = [&t](uint64_t s) { t.gpr[kXerSlot] = s + kHeldInDecode; };
-    auto load = [&](uint64_t ready, uint32_t ea, unsigned bytes, bool update) {
-        const unsigned n = 1 + crossing(ea, bytes);
+    auto load = [&](uint64_t ready, bool update) {
+        const unsigned n = 1 + (timeKey_ & ~kPrecise);
         const uint64_t s = issueInteger(ready, n);
         if (update) t.gpr[a] = s + n;
         return s + n;
@@ -386,9 +415,8 @@ void Ppc601::timeSlowly(uint32_t w) {
     case 28: case 29: crWritten(0, alu(g(d), a)); return;           // andi. andis.
     case 31: break;
     case 46: case 47: {  // lmw stmw: a clock a register, half again unaligned (7.3.3.5.15)
-        const uint32_t ea = g0(a) + uint32_t(simm(w));
         const unsigned regs = 32 - d;
-        const unsigned n = regs + ((ea & 3) ? regs / 2 : 0);
+        const unsigned n = regs + (timeKey_ ? regs / 2 : 0);
         uint64_t ready = g0(a);
         if (op == 47)
             for (unsigned r = d; r < 32; ++r) ready = std::max(ready, g(r));
@@ -398,9 +426,8 @@ void Ppc601::timeSlowly(uint32_t w) {
         return;
     }
     case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: {  // fp loads, stores
-        const bool update = op & 1, isStore = op >= 52, isDouble = (op & 2) != 0;
-        const uint32_t ea = ((update || a) ? r_[a] : 0) + uint32_t(simm(w));
-        const uint64_t done = load(update ? g(a) : g0(a), ea, isDouble ? 8 : 4, update && a);
+        const bool update = op & 1, isStore = op >= 52;
+        const uint64_t done = load(update ? g(a) : g0(a), update && a);
         if (isStore) issueFloat(std::max(t.fpr[d], done - 1), 1, false);  // the fpu gives the data
         else t.fpr[d] = done + kFloatLoadUse;
         return;
@@ -458,12 +485,10 @@ void Ppc601::timeSlowly(uint32_t w) {
     default:
         if (op >= 32 && op <= 45) {  // integer loads and stores
             const bool update = op & 1;
-            const unsigned bytes = (op <= 37) ? (op <= 33 || op >= 36 ? 4 : 1) : (op <= 39 ? 1 : 2);
-            const uint32_t ea = ((update || a) ? r_[a] : 0) + uint32_t(simm(w));
             const uint64_t base = update ? g(a) : g0(a);
             const bool isStore = (op >= 36 && op <= 39) || op >= 44;
-            if (isStore) load(std::max(base, g(d)), ea, bytes, update);
-            else t.gpr[d] = load(base, ea, bytes, update && a && a != d) + kLoadUse;
+            if (isStore) load(std::max(base, g(d)), update);
+            else t.gpr[d] = load(base, update && a && a != d) + kLoadUse;
             return;
         }
         issueInteger(0, 1);  // illegal: a program exception follows
@@ -472,14 +497,13 @@ void Ppc601::timeSlowly(uint32_t w) {
 
     // --- opcode 31 ---
     const unsigned x = xo10(w);
-    const uint32_t ea = (a ? r_[a] : 0) + r_[b];
     const uint64_t eaReady = std::max(g0(a), g(b));
-    auto indexed = [&](unsigned bytes, bool isStore, bool update) {
+    auto indexed = [&](bool isStore, bool update) {
         if (isStore) {
-            load(std::max(eaReady, g(d)), ea, bytes, update);
+            load(std::max(eaReady, g(d)), update);
             return;
         }
-        t.gpr[d] = load(eaReady, ea, bytes, update && a && a != d) + kLoadUse;
+        t.gpr[d] = load(eaReady, update && a && a != d) + kLoadUse;
     };
     auto logical = [&](uint64_t ready) { record(alu(ready, a)); };
     switch (x) {
@@ -551,7 +575,7 @@ void Ppc601::timeSlowly(uint32_t w) {
         switch (n) {
         case kSprSprg0: case kSprSprg0 + 1: case kSprSprg0 + 2: case kSprSprg0 + 3:
         case kSprDsisr: case kSprDar: case kSprRtcu: case kSprSrr0: case kSprSrr1:
-            issueInteger(g(d), kSlowSprExecute + (t.before == Timing::Kind::SlowMtspr ? kSlowMtsprAgain : 0), 1);
+            issueInteger(g(d), kSlowSprExecute + (t.slow ? kSlowMtsprAgain : 0), 1);
             t.kind = Timing::Kind::SlowMtspr;
             return;
         case kSprHid0: case kSprHid1: case kSprHid2:  // context-synchronizing
@@ -569,7 +593,7 @@ void Ppc601::timeSlowly(uint32_t w) {
         return;
     case 146: {  // mtmsr: refetched before ID, so one more before IE (7.3.3.5.6)
         t.ie = std::max(t.ie, g(d));
-        const bool fex = (fpscr_ & kFex) != 0;
+        const bool fex = timeKey_ != 0;
         synchronize(kSlowSprExecute, fex ? kMtmsrWritebackFex : kMtmsrWriteback, kRefetch + 1);
         return;
     }
@@ -583,23 +607,23 @@ void Ppc601::timeSlowly(uint32_t w) {
         t.ie = std::max(t.ie, g(b));
         synchronize(1, 0, 0);
         return;
-    case 23: indexed(4, false, false); return;  // lwzx
-    case 55: indexed(4, false, true); return;   // lwzux
-    case 87: indexed(1, false, false); return;  // lbzx
-    case 119: indexed(1, false, true); return;  // lbzux
-    case 279: case 343: case 790: indexed(2, false, false); return;  // lhzx lhax lhbrx
-    case 311: case 375: indexed(2, false, true); return;             // lhzux lhaux
-    case 534: case 20: indexed(4, false, false); return;             // lwbrx lwarx
-    case 151: case 662: indexed(4, true, false); return;             // stwx stwbrx
-    case 183: indexed(4, true, true); return;                        // stwux
-    case 215: indexed(1, true, false); return;                       // stbx
-    case 247: indexed(1, true, true); return;                        // stbux
-    case 407: case 918: indexed(2, true, false); return;             // sthx sthbrx
-    case 439: indexed(2, true, true); return;                        // sthux
+    case 23: indexed(false, false); return;  // lwzx
+    case 55: indexed(false, true); return;   // lwzux
+    case 87: indexed(false, false); return;  // lbzx
+    case 119: indexed(false, true); return;  // lbzux
+    case 279: case 343: case 790: indexed(false, false); return;  // lhzx lhax lhbrx
+    case 311: case 375: indexed(false, true); return;             // lhzux lhaux
+    case 534: case 20: indexed(false, false); return;             // lwbrx lwarx
+    case 151: case 662: indexed(true, false); return;             // stwx stwbrx
+    case 183: indexed(true, true); return;                        // stwux
+    case 215: indexed(true, false); return;                       // stbx
+    case 247: indexed(true, true); return;                        // stbux
+    case 407: case 918: indexed(true, false); return;             // sthx sthbrx
+    case 439: indexed(true, true); return;                        // sthux
     case 150: crWritten(0, issueInteger(std::max(eaReady, g(d)), kStoreConditional)); return;  // stwcx.
     case 597: case 533: case 725: case 661: {  // lswi lswx stswi stswx: a clock a register
         const bool immediate = x == 597 || x == 725, isStore = x == 725 || x == 661;
-        const unsigned bytes = immediate ? (b ? b : 32) : (xer_ & 0x7F);
+        const unsigned bytes = immediate ? (b ? b : 32) : timeKey_;
         const unsigned regs = std::max(1u, (bytes + 3) / 4);
         uint64_t ready = immediate ? g0(a) : std::max(eaReady, t.gpr[kXerSlot]);
         if (isStore)
@@ -613,12 +637,11 @@ void Ppc601::timeSlowly(uint32_t w) {
     case 438:                                                            // ecowx
         issueInteger(std::max(eaReady, x == 438 ? g(d) : 0), 1);
         return;
-    case 310: indexed(4, false, false); return;  // eciwx
+    case 310: indexed(false, false); return;  // eciwx
     case 535: case 567: case 599: case 631: case 663: case 695: case 727: case 759: {  // fp indexed
         const unsigned step = (x - 535) >> 5;
-        const bool update = step & 1, isStore = step >= 4, isDouble = (step & 2) != 0;
-        const uint32_t at = ((update || a) ? r_[a] : 0) + r_[b];
-        const uint64_t done = load(std::max(update ? g(a) : g0(a), g(b)), at, isDouble ? 8 : 4, update && a);
+        const bool update = step & 1, isStore = step >= 4;
+        const uint64_t done = load(std::max(update ? g(a) : g0(a), g(b)), update && a);
         if (isStore) issueFloat(std::max(t.fpr[d], done - 1), 1, false);
         else t.fpr[d] = done + kFloatLoadUse;
         return;
@@ -638,11 +661,10 @@ void Ppc601::timeSlowly(uint32_t w) {
     case 138: case 136: s = alu(max3(g(a), g(b), t.gpr[kXerSlot]), d); setsXer(s); break;  // adde subfe
     case 234: case 202: case 232: case 200: s = alu(std::max(g(a), t.gpr[kXerSlot]), d); setsXer(s); break;
     case 235: case 75: case 107:  // mullw mulhw mul (table 7-15)
-        s = alu(std::max(g(a), g(b)), d, shortMultiplier(r_[b]) ? kMultiplyShort : kMultiplyLong);
+        s = alu(std::max(g(a), g(b)), d, timeKey_ ? kMultiplyLong : kMultiplyShort);
         break;
     case 11: {  // mulhwu: ten with rB's msb set
-        const unsigned n = (r_[b] >> 31) ? kMultiplyHighUnsignedLongest
-                           : shortMultiplier(r_[b]) ? kMultiplyShort : kMultiplyLong;
+        const unsigned n = timeKey_ == 2 ? kMultiplyHighUnsignedLongest : timeKey_ ? kMultiplyLong : kMultiplyShort;
         s = alu(std::max(g(a), g(b)), d, n);
         break;
     }

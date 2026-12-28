@@ -103,9 +103,7 @@ private:
     void current();
 
     Step step_;
-    // the code buffer is the process's, outside any snapshot: this is the buffer's epoch
-    // the table was made in, so a table restored from a snapshot, or loaded into another
-    // process, after the buffer was emptied finds the epochs apart and forgets its blocks
+    // the code buffer's epoch when the table was made: a restored table with another forgets its blocks
     uint64_t epoch_ = 0;
     // on the heap, and only once used: a 601 is often on the stack in tests
     std::vector<Entry> table_;

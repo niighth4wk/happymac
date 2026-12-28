@@ -28,13 +28,12 @@ public:
     static constexpr uint8_t kResetPulse = 0x80;
     // wait states; not modelled beyond keeping the value
     static constexpr uint32_t kSlow = 0x01;
-    // the version register, first revision (SlotInterrupts.a)
+    // the version register (Workgroup Server 9150 DN p. 7: 4318 4001 for bart 4,
+    // 4318 4003 for bart 21); apple's code asks only whether the last byte is below 3
     static constexpr uint32_t kId = 0x08;
     static constexpr uint32_t kIdBytes = 4;
-    static constexpr uint32_t kFirstRevisionId = 0x43184000;
-    // bart 21 (the 8100/100 and /110): apple's code asks only "revision byte below 3?";
-    // 3 is the least that answers no, the full value is not known
-    static constexpr uint32_t kBart21Id = kFirstRevisionId | 3;
+    static constexpr uint32_t kBart4Id = 0x43184001;
+    static constexpr uint32_t kBart21Id = 0x43184003;
     // bit 7 stops slot $E's interrupt through bart (NuBusReset writes $80)
     static constexpr uint32_t kSlotEOff = 0x11;
     static constexpr uint8_t kSlotEOffBit = 0x80;
@@ -99,7 +98,7 @@ private:
     }
 
     std::string name_ = "BART (NuBus adapter card)";
-    uint32_t id_ = kFirstRevisionId;
+    uint32_t id_ = kBart4Id;
     NotBuilt notBuilt_;
     std::function<void()> nuBusReset_, slotEGate_;
     std::array<uint8_t, kBurstSlot0 + 1> registers_{};

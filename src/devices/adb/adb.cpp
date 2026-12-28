@@ -396,9 +396,7 @@ void AdbTransceiver::updateServiceRequest(const AdbDevice* to) {
 
 void AdbTransceiver::updateInterrupt() {
     if (!interrupt_) return;
-    // low: a reply byte not from a device, or a service request
-    // the rom reads it at the even byte as "device absent" ($403650)
-    // between commands it is a service request
+    // low: a reply byte not from a device, or a service request between commands
     // a reply also ends where the line goes low (centris 610 rom)
     const bool serviceRequest = state_ == State::Idle && otherWantsService_;
     const bool notReplyByte =

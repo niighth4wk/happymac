@@ -44,7 +44,10 @@ public:
 
     explicit Egret(std::vector<uint8_t> rom);
 
-    void setPins(Pins pins) { pins_ = std::move(pins); }
+    void setPins(Pins pins) {
+        pins_ = std::move(pins);
+        irqLevel_ = !pins_.irqLevel || pins_.irqLevel();
+    }
 
     // the reset pin: held low and released
     void reset();
@@ -58,13 +61,14 @@ public:
     // a port pin or irq pin changed outside
     void irqChanged();
 
-    // the emulator's own: between its port writes the chip is run ahead of
-    // the board's time, its port reads kept; an input pin that changes first
-    // (inputChanged) puts it back and runs it again to that time. off by default
+    // the emulator's own: run ahead between port writes, put back by an input that changes first
+    // off by default
     void setRunAhead(bool on);
     void inputChanged() { settle(); }
     // port bits only something as quiet as this chip reads (the adb wire): a
     // change to them alone is not one the board sees
+    // whether the drives held for their write cycle change a pin the board sees
+    bool heldDrivesShow() const;
     void setUnseenBits(unsigned port, uint8_t bits) { unseen_[port] = bits; }
     unsigned long long aheadInstructions() const { return aheadInstructions_; }
     unsigned long long aheadSettles() const { return aheadSettles_; }
@@ -96,7 +100,8 @@ private:
     void write(uint16_t a, uint8_t v) override;
     uint16_t pendingInterrupt() override;
     void acceptInterrupt(uint16_t vector) override;
-    bool irqPinHigh() override { return pins_.irqLevel ? pins_.irqLevel() : true; }
+    // as irqChanged last left it, so a run put back repeats what it read
+    bool irqPinHigh() override { return irqLevel_; }
     uint16_t resetVector() override { return 0x1FFE; }
     uint8_t stackFloor() override { return 0xE0; }
 

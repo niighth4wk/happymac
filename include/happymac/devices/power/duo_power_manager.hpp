@@ -18,14 +18,14 @@ namespace happymac {
 // the program is apple's; the mask rom is the emulator's (experimental)
 // the map below is derived from the image:
 // $0000-$003F registers, $0040-$03FF ram, cop at $0FF0, sram $8000-$FFFF
-// vectors from sram while $1C bit 7 is clear
+// $1C bit 7 maps the mask rom at $FE00-$FFFF, its vectors too
 // ports A-C $00-$02/$04-$06, D $03, E-J $20-$2B
 // $07 clock, egret's; 4.194304 MHz fast
 // $0A-$0C spi; $0D timer flags, cleared by writing 0
 // $0F key wake; $1D-$1E a/d; $2D-$2E charger; $38-$3B clock
 // $18-$1A adb transceiver; $14-$16 trackball
 // unknown registers keep writes and report them
-class DuoPowerManager : private M68hc05::Bus {
+class DuoPowerManager final : private M68hc05::Bus {
 public:
     static constexpr uint16_t kRegisterTop = 0x0040;
     static constexpr uint16_t kRamTop = 0x0400;
@@ -33,7 +33,6 @@ public:
     static constexpr uint16_t kSramBase = 0x8000;
     static constexpr size_t kSramBytes = 0x8000;
     static constexpr uint16_t kMaskRomBase = 0xFE00;
-    static constexpr uint16_t kSramVectors = 0xFFF0;    ///< $FFF0-$FFFB
     static constexpr uint16_t kSwiVector = 0xFFFC;
 
     // time in fast bus cycles; a slow cycle is 256
@@ -56,6 +55,8 @@ public:
         std::function<bool()> irqLevel;
         // an a/d channel
         std::function<uint8_t(unsigned channel)> analog;
+        // the inputs at $2C, where a program reads them
+        std::function<uint8_t()> moreInputs;
         // charger control ($2D) or level ($2E) written
         std::function<void(uint8_t control, uint8_t level)> charger;
         // spi pins: sck and mosi out, miso in
@@ -96,12 +97,19 @@ public:
     // the adb line changed
     void adbLineChanged();
 
+    // the emulator's own: run ahead between port accesses, put back by an input that changes first
+    // off by default
+    void setRunAhead(bool on);
+    void inputChanged() { settle(); }
+    unsigned long long aheadInstructions() const { return aheadInstructions_; }
+    unsigned long long aheadSettles() const { return aheadSettles_; }
+
     // trackball counts, down positive; button $14 bit 7
     void trackballMove(int dx, int dy);
-    void trackballButton(bool down) { trackballButton_ = down; }
+    void trackballButton(bool down) { settle(); trackballButton_ = down; }
 
-    M68hc05& cpu() { return cpu_; }
-    uint8_t peek(uint16_t a) { return read(a); }
+    M68hc05& cpu() { settle(); return cpu_; }
+    uint8_t peek(uint16_t a) { settle(); return read(a); }
     uint8_t latch(unsigned p) const { return latch_[p]; }
     uint8_t direction(unsigned p) const { return ddr_[p]; }
     bool fastClock() const { return (clock_ & kPllOn) && (clock_ & kBusFast); }
@@ -109,12 +117,12 @@ public:
     // mask rom holds the vectors ($1C bit 7)
     bool maskRomVectors() const { return (control_ & kMaskRomVectorsBit) != 0; }
     // real-time clock, seconds
-    uint32_t seconds() const { return seconds_; }
-    void setSeconds(uint32_t s) { seconds_ = s; }
+    uint32_t seconds() { settle(); return seconds_; }
+    void setSeconds(uint32_t s) { settle(); seconds_ = s; }
     // pram is ram $0300-$03FF ($9482, $94C9)
     static constexpr uint16_t kParameterRam = 0x0300;
-    uint8_t parameterRam(unsigned i) const { return ram_[kParameterRam - kRegisterTop + (i & 0xFF)]; }
-    void setParameterRam(unsigned i, uint8_t v) { ram_[kParameterRam - kRegisterTop + (i & 0xFF)] = v; }
+    uint8_t parameterRam(unsigned i) { settle(); return ram_[kParameterRam - kRegisterTop + (i & 0xFF)]; }
+    void setParameterRam(unsigned i, uint8_t v) { settle(); ram_[kParameterRam - kRegisterTop + (i & 0xFF)] = v; }
 
     using AccessHook = std::function<void(uint16_t address, bool write, uint8_t value, uint16_t pc)>;
     // instrument: accesses to underived registers
@@ -125,7 +133,9 @@ private:
     void write(uint16_t a, uint8_t v) override;
     uint16_t pendingInterrupt() override;
     void acceptInterrupt(uint16_t vector) override;
-    bool irqPinHigh() override { return pins_.irqLevel ? pins_.irqLevel() : true; }
+    bool irqPinHigh() override {
+        return pins_.irqLevel ? kept([this] { return uint8_t(pins_.irqLevel()); }) != 0 : true;
+    }
     uint16_t resetVector() override { return 0xFFFE; }
     // stack from $C0, as the TB's figure 21
     uint8_t stackFloor() override { return 0xC0; }
@@ -134,9 +144,49 @@ private:
     void writeRegister(uint8_t r, uint8_t v);
     void drive(unsigned p);
     void step();
+    void scheduleStep(Tick begin);
+    bool copDue() const;
+    uint64_t stepOnce();
     void advance(uint64_t fastCycles);
     void startTransfer();
     void transferEdge();
+
+    // --- running ahead ---
+    struct Ball { int pending = 0; uint64_t every = 0, phase = 0; };
+    // what the chip's own instructions change without reaching outside
+    struct Core {
+        M68hc05::State cpu;
+        std::array<uint8_t, kRamTop - kRegisterTop> ram{};
+        std::array<uint8_t, kRegisterTop> registers{};
+        uint8_t clock = 0, timers = 0, keyWake = 0, control = 0;
+        uint8_t spiControl = 0, spiStatus = 0, trackballControl = 0, adbStatus = 0;
+        bool spiStatusRead = false, keyFlagRead = false, irqLatched = false;
+        uint32_t seconds = 0;
+        uint64_t secondPhase = 0, timerPhase = 0, copPhase = 0;
+        int trackballX = 0, trackballY = 0;
+        Ball ballX, ballY;
+    };
+    void save(Core& s) const;
+    void load(const Core& s);
+    bool mayRunAhead() const;
+    bool reachesOutsideNext();
+    // whether an instruction with this operand reaches outside the chip
+    static bool outside(const M68hc05::Operand& o);
+    unsigned runCore(unsigned most, uint64_t lastStart, bool again, uint64_t& fastCycles);
+    uint64_t untilDue() const;
+    void runAhead(Tick begin);
+    void settle();
+    // a pin read: kept while running ahead, given again when run again
+    template <class F> uint8_t kept(F read) {
+        if (replaying_) return reads_[replayAt_++];
+        const uint8_t v = read();
+        if (recording_) reads_.push_back(v);
+        return v;
+    }
+    // instructions per run ahead: halved by a run put back, doubled by one that stands
+    static constexpr unsigned kAheadLeast = 16, kAheadMost = 4096;
+    // no instruction or interrupt takes more bus cycles
+    static constexpr unsigned kLongestInstruction = 16;
 
     // --- the adb transceiver ---
     enum class AdbPhase { Idle, Sending, CommandStop, AwaitAnswer, Receiving };
@@ -154,7 +204,7 @@ private:
     enum : uint8_t {
         kClock = 0x07, kSpiControl = 0x0A, kSpiStatus = 0x0B, kSpiData = 0x0C,
         kTimers = 0x0D, kKeyWake = 0x0F, kControl = 0x1C, kAdcResult = 0x1D,
-        kAdcControl = 0x1E, kChargerControl = 0x2D, kChargerLevel = 0x2E, kSeconds = 0x38,
+        kAdcControl = 0x1E, kMoreInputs = 0x2C, kChargerControl = 0x2D, kChargerLevel = 0x2E, kSeconds = 0x38,
     };
     enum : uint8_t { kPllOn = 1u << 3, kBusFast = 1u << 6 };
     enum : uint8_t {
@@ -212,6 +262,7 @@ private:
     bool keyFlagRead_ = false;
     uint32_t seconds_ = 0;
     uint64_t secondPhase_ = 0, timerPhase_ = 0, copPhase_ = 0;
+    uint64_t owed_ = 0;  // cycles run ahead, not yet told to the timers
     unsigned long long copResets_ = 0;
     bool irqLatched_ = false;
     bool irqLevel_ = true;
@@ -220,11 +271,20 @@ private:
     Tick ticksPerFastCycle_ = 0;
     bool resetHeld_ = false;
     Scheduler::Handle next_ = 0, spiEvent_ = 0;
+    // what each port last drove (direction, latch), for telling a change
+    std::array<uint32_t, kPorts> driven_{};
+    bool runAheadOn_ = false;
+    bool ahead_ = false, recording_ = false, replaying_ = false;
+    Core saved_;
+    Tick savedBegin_ = 0;
+    unsigned aheadCount_ = 0, aheadLimit_ = kAheadMost;
+    std::vector<uint8_t> reads_;
+    size_t replayAt_ = 0;
+    unsigned long long aheadInstructions_ = 0, aheadSettles_ = 0;
 
     uint8_t trackballControl_ = 0;
     int trackballX_ = 0, trackballY_ = 0;
     // ball travel waiting, and its pacing
-    struct Ball { int pending = 0; uint64_t every = 0, phase = 0; };
     Ball ballX_, ballY_;
     void turnBall(Ball& ball, int& count, uint64_t fastCycles);
     bool trackballButton_ = false;

@@ -11,13 +11,14 @@
 #include <string>
 #include <vector>
 
+#include "happymac/devices/ide/ata_device.hpp"
 #include "happymac/media/disk_image.hpp"
 
 namespace happymac {
 
-// an ata drive: task file, pio protocols, intrq, resets, commands
+// an ata drive: task file, pio and dma protocols, intrq, resets, commands
 // media work is instant; write/read long and format track abort
-class AtaDisk {
+class AtaDisk : public AtaDevice {
 public:
     static constexpr unsigned kSectorBytes = DiskImage::kBlockSize;
 
@@ -35,6 +36,11 @@ public:
         uint8_t multipleMax = 0;  // word 47 bits 7-0; 0 = no multiple
         bool lba = false;         ///< word 49 bit 9
         uint8_t pioMode = 0;      ///< word 51 bits 15-8
+        uint8_t singlewordDma = 0, multiwordDma = 0;  // words 62, 63: a bit a mode; 0 = no dma
+        // --- a sandisk flash card's (CompactFlash Product Manual rev 4 table 6-3) ---
+        bool flashCard = false;    // its words 7, 8 and 59, and its own commands (table 6-1)
+        uint16_t sectorBytes = 0;  ///< word 5, unformatted
+        uint16_t eccBytes = 0;     ///< word 22
     };
 
     // status bits (7.2.13)
@@ -52,6 +58,7 @@ public:
         kData = 0, kError = 1, kSectorCount = 2, kSectorNumber = 3,
         kCylinderLow = 4, kCylinderHigh = 5, kDriveHead = 6, kStatus = 7,
     };
+    static constexpr uint8_t kExecuteDiagnostic = 0x90;
     // control block: DA 6 and 7
     enum ControlRegister : unsigned { kAlternateStatus = 6, kDriveAddress = 7 };
 
@@ -60,15 +67,26 @@ public:
         hardwareReset();
     }
 
+    // a board's clock gives each command its busy time
+    void attachClock(Scheduler& scheduler, Tick masterRate) { busy_.attach(scheduler, masterRate); }
+
     const std::string& name() const { return name_; }
     const std::vector<uint8_t>& blocks() const { return blocks_; }
     size_t blockCount() const { return blocks_.size() / kSectorBytes; }
     const Identity& identity() const { return id_; }
+    void setIdentity(Identity identity) {
+        id_ = std::move(identity);
+        hardwareReset();
+    }
+    bool busy() const { return status_ & kBsy; }
+    bool eightBitTransfers() const { return eightBitTransfers_; }
+    // BSY changed
+    void onBusy(std::function<void()> f) { busyChanged_ = std::move(f); }
     // sectors written since loading
     unsigned long long writes() const { return writes_; }
 
     // INTRQ: pending, selected and nIEN clear (6.3.10)
-    void onInterrupt(std::function<void(bool)> f) { interruptChanged_ = std::move(f); updateInterrupt(); }
+    void onInterrupt(std::function<void(bool)> f) override { interruptChanged_ = std::move(f); updateInterrupt(); }
     bool interruptAsserted() const {
         return powered_ && pending_ && !(control_ & kNien) && selected();
     }
@@ -83,23 +101,32 @@ public:
     bool powered() const { return powered_; }
 
     // RESET- held low resets the drive (6.3.14)
-    void setResetLine(bool asserted) {
+    void setResetLine(bool asserted) override {
         if (asserted == resetHeld_) return;
         resetHeld_ = asserted;
         if (!asserted && powered_) hardwareReset();
         else updateInterrupt();
     }
 
+    // --- dma: DMARQ, then words by readData and writeData under DMACK- (10.3) ---
+    // a dma transfer became ready
+    void onDmaRequest(std::function<void()> f) { dmaReady_ = std::move(f); }
+    bool dmaRequest() const {
+        return powered_ && !resetHeld_ && dma_ && transfer_ != Transfer::None && (status_ & kDrq);
+    }
+
     // --- the interface: command and control blocks ---
 
     // register read on DD7-0; false when undriven
-    bool readRegister(bool controlBlock, unsigned da, uint8_t& value) {
+    bool readRegister(bool controlBlock, unsigned da, uint8_t& value) override {
         if (!powered_ || resetHeld_) return false;
         if (controlBlock) {
-            if (da == kAlternateStatus) { value = status_; return true; }
+            if (da == kAlternateStatus) { value = selected() ? status_ : uint8_t(0); return true; }
             if (da == kDriveAddress) { value = driveAddress(); return true; }
             return false;  // table 6: "data bus high imped"
         }
+        // a lone drive 0 answers for drive 1: status 00h, its commands ignored (ATA-2 8.7, the first method)
+        if (!selected() && da > kDriveHead) { value = 0; return true; }
         // with BSY set, any read returns status (7.2.13)
         if (status_ & kBsy) { value = status_; return true; }
         switch (da) {
@@ -125,7 +152,7 @@ public:
         }
     }
 
-    void writeRegister(bool controlBlock, unsigned da, uint8_t value) {
+    void writeRegister(bool controlBlock, unsigned da, uint8_t value) override {
         if (!powered_ || resetHeld_) return;
         if (controlBlock) {
             if (da == kAlternateStatus) writeDeviceControl(value);
@@ -143,12 +170,15 @@ public:
                 driveHead_ = value;
                 updateInterrupt();
                 return;
-            default: command(value); return;
+            default:
+                // the diagnostic is both drives' whichever is selected (9.7)
+                if (selected() || value == kExecuteDiagnostic) command(value);
+                return;
         }
     }
 
     // data register: a word, or a byte after features 01h
-    bool readData(uint16_t& word) {
+    bool readData(uint16_t& word) override {
         if (!powered_ || resetHeld_ || transfer_ != Transfer::In || !(status_ & kDrq)) return false;
         if (eightBitTransfers_) {
             word = buffer_[bufferIndex_++];
@@ -160,7 +190,7 @@ public:
         if (bufferIndex_ >= blockBytes_) dataInBlockDone();
         return true;
     }
-    void writeData(uint16_t word) {
+    void writeData(uint16_t word) override {
         if (!powered_ || resetHeld_ || transfer_ != Transfer::Out || !(status_ & kDrq)) return;
         if (eightBitTransfers_) {
             buffer_[bufferIndex_++] = uint8_t(word);
@@ -174,7 +204,7 @@ public:
 
 private:
     enum class Transfer { None, In, Out };
-    enum class Command { None, Read, Write, Identify, ReadBuffer, WriteBuffer };
+    enum class Command { None, Read, Write, Identify, ReadBuffer, WriteBuffer, Format };
 
     bool selected() const { return (driveHead_ & kDrvBit) == 0; }  // a single drive is drive 0 (7.1.2)
 
@@ -200,6 +230,7 @@ private:
         control_ = value;
         if (value & kSrst) {
             // SRST sets BSY and negates INTRQ (8.1)
+            busy_.cancel();
             status_ = kBsy;
             pending_ = false;
             transfer_ = Transfer::None;
@@ -207,10 +238,12 @@ private:
             softwareReset();
         }
         updateInterrupt();
+        if (busyChanged_) busyChanged_();
     }
 
     // reset defaults; no interrupt on completion
     void loadDefaults() {
+        busy_.cancel();
         error_ = 0x01;  // diagnostic 01h, no error (table 10)
         sectorCount_ = 0x01;
         sectorNumber_ = 0x01;
@@ -227,6 +260,7 @@ private:
         multiple_ = 0;
         eightBitTransfers_ = false;
         keepFeaturesOnSoftReset_ = false;
+        dmaMode_ = 0;
         control_ = 0;
         loadDefaults();
         updateInterrupt();
@@ -280,6 +314,16 @@ private:
         error_ = 0;
         status_ = uint8_t((status_ & ~(kErr | kDrq)) | kBsy);
         transfer_ = Transfer::None;
+        dma_ = false;
+        if (code != kRequestSense) extendedError_ = 0;
+        if (busyChanged_) busyChanged_();
+        busy_.after([this, code] {
+            execute(code);
+            if (busyChanged_) busyChanged_();
+        });
+    }
+    void execute(uint8_t code) {
+        if (id_.flashCard && flashCommand(code)) return;
         const uint8_t high = code & 0xF0;
         if (high == 0x10) return recalibrate();
         if (high == 0x70) return seek();
@@ -288,8 +332,10 @@ private:
             case 0x30: case 0x31: return startWrite(false);
             case 0xC4: return startRead(true);
             case 0xC5: return startWrite(true);
+            case 0xC8: case 0xC9: return startRead(false, true);
+            case 0xCA: case 0xCB: return startWrite(false, true);
             case 0x40: case 0x41: return readVerify();
-            case 0x90: return executeDiagnostic();
+            case kExecuteDiagnostic: return executeDiagnostic();
             case 0x91: return initializeParameters();
             case 0xC6: return setMultiple();
             case 0xEC: return identify();
@@ -311,17 +357,77 @@ private:
         }
     }
 
+    // --- a flash card's own commands (CompactFlash Product Manual rev 4 table 6-1) ---
+    static constexpr uint8_t kRequestSense = 0x03, kFormatTrack = 0x50, kTranslateSector = 0x87, kEraseSectors = 0xC0,
+                             kWearLevel = 0xF5, kWriteMultipleErased = 0xCD, kWriteErased = 0x38, kWriteVerify = 0x3C;
+    static constexpr uint8_t kInvalidCommand = 0x20, kInvalidAddress = 0x21;  // table 6-4
+    static constexpr uint8_t kErased = 0xFF;
+    bool flashCommand(uint8_t code) {
+        switch (code) {
+            case kRequestSense:
+                error_ = extendedError_;
+                finish();
+                return true;
+            case kWearLevel: sectorCount_ = 0; finish(); return true;
+            case kWriteErased: case kWriteVerify: startWrite(false); return true;
+            case kWriteMultipleErased: startWrite(true); return true;
+            case kEraseSectors: eraseSectors(); return true;
+            case kTranslateSector: translateSector(); return true;
+            case kFormatTrack: formatTrack(); return true;
+        }
+        return false;
+    }
+    void eraseSectors() {
+        uint32_t lba;
+        if (!currentAddress(lba) || lba + sectorsRequested() > blockCount()) return idNotFound();
+        erase(lba, sectorsRequested());
+        finish();
+    }
+    void erase(uint32_t lba, unsigned sectors) {
+        std::fill_n(blocks_.begin() + ptrdiff_t(size_t(lba) * kSectorBytes), size_t(sectors) * kSectorBytes, kErased);
+        writes_ += sectors;
+    }
+    // table 6-6: the address both ways; the erase counts are not kept
+    void translateSector() {
+        uint32_t lba;
+        if (!currentAddress(lba)) return idNotFound();
+        const uint32_t track = lba / sectorsPerTrack_, cylinder = track / heads_;
+        readBuffer(false);
+        std::fill_n(buffer_.begin(), kSectorBytes, uint8_t(0));
+        buffer_[0] = uint8_t(cylinder >> 8);
+        buffer_[1] = uint8_t(cylinder);
+        buffer_[2] = uint8_t(track % heads_);
+        buffer_[3] = uint8_t(lba % sectorsPerTrack_ + 1u);
+        buffer_[4] = uint8_t(lba >> 16);
+        buffer_[5] = uint8_t(lba >> 8);
+        buffer_[6] = uint8_t(lba);
+        raise();
+    }
+    // a sector's data follows and is not used; the track, or the count in lba mode, is left erased (6.1.4)
+    void formatTrack() {
+        uint32_t lba;
+        if (!(driveHead_ & kLbaBit)) sectorNumber_ = 1;
+        if (!currentAddress(lba)) return idNotFound();
+        formatAt_ = lba;
+        formatSectors_ = driveHead_ & kLbaBit ? sectorsRequested() : sectorsPerTrack_;
+        if (lba + formatSectors_ > blockCount()) return idNotFound();
+        writeBuffer();
+        command_ = Command::Format;
+    }
+
     void finish(uint8_t extra = 0) {
         status_ = uint8_t((kDrdy | kDsc | extra) & ~kBsy);
         raise();
     }
     void abort() {
         error_ = kAbrt;
+        extendedError_ = kInvalidCommand;
         status_ = kDrdy | kDsc | kErr;
         raise();
     }
     void idNotFound() {
         error_ = kIdnf;
+        extendedError_ = kInvalidAddress;
         status_ = kDrdy | kDsc | kErr;
         raise();
     }
@@ -366,8 +472,17 @@ private:
             case 0xCC: keepFeaturesOnSoftReset_ = false; return finish();
             case 0x55: case 0xAA: return finish();  // look-ahead: nothing to cache
             case 0x03:
-                // block transfer and pio modes; no dma here
+                // block transfer and pio modes, then the drive's own dma modes (table 14)
                 if ((sectorCount_ & 0xF8) == 0 || (sectorCount_ & 0xF8) == 0x08) return finish();
+                if (((sectorCount_ & 0xF8) == 0x10 && (id_.singlewordDma >> (sectorCount_ & 7) & 1u)) ||
+                    ((sectorCount_ & 0xF8) == 0x20 && (id_.multiwordDma >> (sectorCount_ & 7) & 1u))) {
+                    dmaMode_ = sectorCount_;
+                    return finish();
+                }
+                return abort();
+            case 0x69: case 0x96: case 0x9A: case 0xBB:
+                // accepted without effect on a flash card; the current limit of $9A is not modelled (table 6-5)
+                if (id_.flashCard) return finish();
                 return abort();
             default:
                 // anything else aborts
@@ -377,21 +492,26 @@ private:
 
     unsigned sectorsRequested() const { return sectorCount_ ? sectorCount_ : 256u; }
 
-    void startRead(bool multipleCommand) {
+    bool dmaSupported() const { return id_.singlewordDma || id_.multiwordDma; }
+    void startRead(bool multipleCommand, bool dma = false) {
+        if (dma && !dmaSupported()) return abort();
         if (multipleCommand && multiple_ == 0) return abort();   // 9.17
         uint32_t lba;
         if (!currentAddress(lba)) return idNotFound();
         command_ = Command::Read;
+        dma_ = dma;
         lba_ = lba;
         remaining_ = sectorsRequested();
         perBlock_ = multipleCommand ? multiple_ : 1u;
         nextDataInBlock();
     }
-    void startWrite(bool multipleCommand) {
+    void startWrite(bool multipleCommand, bool dma = false) {
+        if (dma && !dmaSupported()) return abort();
         if (multipleCommand && multiple_ == 0) return abort();   // 9.30
         uint32_t lba;
         if (!currentAddress(lba)) return idNotFound();
         command_ = Command::Write;
+        dma_ = dma;
         lba_ = lba;
         remaining_ = sectorsRequested();
         perBlock_ = multipleCommand ? multiple_ : 1u;
@@ -434,7 +554,9 @@ private:
         blockSectors_ = fit;
         transfer_ = Transfer::In;
         status_ = kDrdy | kDsc | kDrq;
-        raise();
+        // dma: DMARQ now, INTRQ when all is over (10.3)
+        if (!dma_) raise();
+        else if (dmaReady_) dmaReady_();
     }
     void dataInBlockDone() {
         if (command_ != Command::Read) {
@@ -449,6 +571,7 @@ private:
         if (remaining_ == 0) {
             transfer_ = Transfer::None;
             status_ = kDrdy | kDsc;
+            if (dma_) raise();
             return;
         }
         status_ = kDrdy | kDsc | kBsy;
@@ -463,11 +586,16 @@ private:
         bufferIndex_ = 0;
         transfer_ = Transfer::Out;
         status_ = kDrdy | kDsc | kDrq;
-        if (interrupt) raise();
+        if (dma_) {
+            if (dmaReady_) dmaReady_();
+        } else if (interrupt) {
+            raise();
+        }
     }
     void dataOutBlockDone() {
         transfer_ = Transfer::None;
-        if (command_ == Command::WriteBuffer) {
+        if (command_ == Command::WriteBuffer || command_ == Command::Format) {
+            if (command_ == Command::Format) erase(formatAt_, formatSectors_);
             status_ = kDrdy | kDsc;
             raise();
             return;
@@ -501,15 +629,27 @@ private:
         w[0] = id_.configuration;
         w[1] = id_.cylinders;
         w[3] = id_.heads;
+        w[5] = id_.sectorBytes;
         w[6] = id_.sectorsPerTrack;
+        if (id_.flashCard) {
+            w[7] = uint16_t(capacity >> 16);
+            w[8] = uint16_t(capacity);
+        }
+        w[22] = id_.eccBytes;
         putString(w, 10, 10, id_.serial, true);
         w[20] = id_.bufferType;
         w[21] = id_.bufferSectors;
         putString(w, 23, 4, id_.firmware, false);
         putString(w, 27, 20, id_.model, false);
         w[47] = id_.multipleMax;
-        w[49] = id_.lba ? uint16_t(1u << 9) : 0u;
+        w[49] = uint16_t((id_.lba ? 1u << 9 : 0u) | (dmaSupported() ? 1u << 8 : 0u));
         w[51] = uint16_t(id_.pioMode << 8);
+        // the modes there are, and above them the one set
+        const auto modes = [this](uint8_t supported, uint8_t kind) {
+            return uint16_t(supported | ((dmaMode_ & 0xF8) == kind ? 0x100u << (dmaMode_ & 7) : 0u));
+        };
+        w[62] = modes(id_.singlewordDma, 0x10);
+        w[63] = modes(id_.multiwordDma, 0x20);
         // words 54-58 are valid
         w[53] = 1;
         const uint32_t current = uint32_t(cylindersFor(heads_, sectorsPerTrack_)) * heads_ * sectorsPerTrack_;
@@ -518,7 +658,7 @@ private:
         w[56] = sectorsPerTrack_;
         w[57] = uint16_t(current);
         w[58] = uint16_t(current >> 16);
-        w[59] = multiple_ ? uint16_t(0x0100u | multiple_) : 0u;
+        w[59] = multiple_ || id_.flashCard ? uint16_t(0x0100u | multiple_) : 0u;
         if (id_.lba) {
             w[60] = uint16_t(capacity);
             w[61] = uint16_t(capacity >> 16);
@@ -550,14 +690,14 @@ private:
             w[first + i] = uint16_t((uint8_t(field[2 * i]) << 8) | uint8_t(field[2 * i + 1]));
     }
 
-    void readBuffer() {
+    void readBuffer(bool interrupt = true) {
         command_ = Command::ReadBuffer;
         blockBytes_ = kSectorBytes;
         if (buffer_.size() < blockBytes_) buffer_.resize(blockBytes_);
         bufferIndex_ = 0;
         transfer_ = Transfer::In;
         status_ = kDrdy | kDsc | kDrq;
-        raise();
+        if (interrupt) raise();
     }
     void writeBuffer() {
         command_ = Command::WriteBuffer;
@@ -572,6 +712,7 @@ private:
     std::vector<uint8_t> blocks_;
     Identity id_;
     std::function<void(bool)> interruptChanged_;
+    std::function<void()> busyChanged_;
 
     bool powered_ = true;
     bool resetHeld_ = false;
@@ -581,11 +722,17 @@ private:
     uint8_t features_ = 0, error_ = 0x01, sectorCount_ = 1, sectorNumber_ = 1;
     uint8_t cylinderLow_ = 0, cylinderHigh_ = 0, driveHead_ = 0;
     uint8_t status_ = 0, control_ = 0;
+    uint8_t extendedError_ = 0;
+    uint32_t formatAt_ = 0;
+    unsigned formatSectors_ = 0;
 
     uint16_t heads_ = 0, sectorsPerTrack_ = 0;
     unsigned multiple_ = 0;
     bool eightBitTransfers_ = false;
     bool keepFeaturesOnSoftReset_ = false;
+    uint8_t dmaMode_ = 0;  // set features 03h's value, 0 before one
+    bool dma_ = false;     // the command moves its data by dma
+    std::function<void()> dmaReady_;
 
     Transfer transfer_ = Transfer::None;
     Command command_ = Command::None;
@@ -594,6 +741,7 @@ private:
     unsigned blockSectors_ = 0, perBlock_ = 1, remaining_ = 0;
     uint32_t lba_ = 0;
     unsigned long long writes_ = 0;
+    AtaBusyTimer busy_;
 };
 
 }  // namespace happymac

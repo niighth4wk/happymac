@@ -11,6 +11,7 @@
 
 #include "happymac/devices/expansion/display_card.hpp"
 #include "happymac/devices/expansion/ethertalk_nb_card.hpp"
+#include "happymac/devices/video/monitor.hpp"
 #include "happymac/devices/video/toby_frame_buffer.hpp"
 #include "happymac/machines/machine.hpp"
 
@@ -25,6 +26,9 @@ struct NuBusFit {
     std::vector<uint8_t> declarationRom;
     unsigned displayWidth = 0;
     unsigned displayHeight = 0;
+    // the hpv card's: its monitor (null: a 13-inch rgb) and its vram simms
+    const Monitor* monitor = nullptr;
+    bool vramSimms = false;
 };
 
 // the cards in a machine's nubus slots

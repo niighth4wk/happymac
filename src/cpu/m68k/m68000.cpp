@@ -209,10 +209,12 @@ M68000::M68000(Machine& machine, Model model)
 M68000::~M68000() = default;
 
 uint32_t M68000::readMemory(Address a, Size size) {
+    if (model_ == Model::Mc68040) return readData040(a, size);
     return readMemory(a, size, dataSpace());
 }
 
 void M68000::writeMemory(Address a, Size size, uint32_t value) {
+    if (model_ == Model::Mc68040) { writeData040(a, size, value); return; }
     writeMemory(a, size, value, dataSpace());
 }
 
@@ -769,7 +771,7 @@ void M68000::prefetch040(unsigned slot, Address a) {
     if (halfLine040_.valid && halfLine040_.logical == (a & ~Address(7)) &&
         halfLine040_.supervisor == supervisor()) {
         fetchFault040_ = false;
-        s_.prefetch[slot] = halfLine040_.words[(a >> 1) & 3u];
+        s_.prefetch[slot] = halfLine040_.word(a);
         return;
     }
     s_.prefetch[slot] = fetch040(a);
@@ -1328,8 +1330,49 @@ M68000::Burst M68000::runBurst(unsigned long long most, Tick ticksPerCycle, Tick
     Scheduler& s = machine_.scheduler();
     const Tick io = machine_.lastIoAccess();
     Burst b;
+    const FastHandler040* const fast =
+        model_ == Model::Mc68040 && !mmu_ && !pmmu_ ? fastHandlers040() : nullptr;
     while (b.steps < most && s.now() < until) {
-        const unsigned cycles = stepHere();
+        unsigned cycles = 0;
+        // nothing pending and a handler of its own: executeOneInstruction's steps for that case
+        const FastHandler040 h = fast && !(s_.halted | resetHeld_ | s_.stopped | s_.addressError | s_.busError |
+                                           fixup_.armed | prefetchFaulted040_[0]) &&
+                                         !(s_.sr & sr::kTrace) && (s_.interruptLevel == 0 || !interruptPending())
+                                     ? fast[s_.prefetch[0]] : nullptr;
+        if (h) {
+            machine_.setProcessorActive(true);
+            machine_.takeWaitStates();
+            instructionFetchCycles_ = 0;
+            coprocessorWaitClocks_ = 0;
+            s_.tracingThisInstruction = false;
+            s_.instructionStart = s_.pc;
+            writeFaultPending040_ = false;
+            if (faultedWrite040_.valid) faultedWrite040_ = {};
+            if (laterWrite040_.valid) laterWrite040_ = {};
+            movem040_ = false;
+            locked040_ = false;
+            eaRowCount040_ = 0;
+            fpuHalfClocks040_ = 0;
+            pushesAtStart040_ = pushes040_;
+            preInstruction_.d = s_.d;
+            preInstruction_.a = s_.a;
+            preInstruction_.sr = s_.sr;
+            preInstruction_.pc = s_.pc;
+            const uint16_t opcode = fetchWord();
+            s_.instructionRegister = opcode;
+            s_.secondWord = s_.prefetch[0];
+            dataReadHits_ = 0;
+            dataReadMisses_ = 0;
+            exceptionTaken_ = false;
+            cycles = faulted() ? 0 : h(*this, opcode);
+            if (cycles != 0 && !faulted() && !writeFaultPending040_)
+                cycles = pipeline040() + coprocessorWaitClocks_ + machine_.takeWaitStates();
+            else
+                cycles = finish(cycles);
+            machine_.setProcessorActive(false);
+        } else {
+            cycles = stepHere();
+        }
         ++b.steps;
         b.lastCycles = cycles;
         const Tick next = s.now() + Tick(cycles) * ticksPerCycle;

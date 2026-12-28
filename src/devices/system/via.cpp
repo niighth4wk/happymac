@@ -85,7 +85,8 @@ void Via::reset(bool asserted) {
     inReset_ = asserted;
     if (!asserted) return;
     // reset clears registers but not timers or SR (3.9)
-    ora_ = orb_ = 0;
+    ora_ = 0;
+    orb_ = resetB_;
     ddra_ = withFixedA(0);
     ddrb_ = withFixedB(0);
     ira_ = irb_ = 0;

@@ -198,7 +198,7 @@ Ppc601Jit::Block Ppc601::fastMake(uint32_t physical, const uint8_t* bytes) {
 
 // a block in place of step() at pc, where it would be exact; kJitNone to step instead
 uint32_t Ppc601::fastRun() {
-    if (idle_.tracing || trace_ || littleEndian() || (hid1_ >> kHid1ModeShift & 7u) || (msr_ & msr601::kSE))
+    if (idle_.tracing || hooked() || littleEndian() || (hid1_ >> kHid1ModeShift & 7u) || (msr_ & msr601::kSE))
         return kJitNone;
     // step() would take the interrupt before the word
     if ((msr_ & msr601::kEE) && (externalInterrupt_ || decrementerRequest_)) return kJitNone;
@@ -292,7 +292,7 @@ uint32_t Ppc601::fastAfter(unsigned index) {
         }
     }
     // step() would do something the blocks do not: back to run()
-    if (littleEndian() || (hid1_ >> kHid1ModeShift & 7u) || (msr_ & msr601::kSE) || trace_ || idle_.tracing)
+    if (littleEndian() || (hid1_ >> kHid1ModeShift & 7u) || (msr_ & msr601::kSE) || hooked() || idle_.tracing)
         return kJitLeave;
     if ((msr_ & msr601::kEE) && (externalInterrupt_ || decrementerRequest_)) return kJitLeave;
     // the next word is not the block's next, or is no longer fetched the same way: the next block
@@ -321,7 +321,7 @@ uint32_t Ppc601::fastCall(uint32_t w, uint32_t info) {
     fastStoreAt_ = 1;
     try {
         try {
-            (this->*kRuns[run])(w);
+            kRuns[run](*this, w);
             if (floatEnabled_) {
                 const uint32_t srr1 = floatEnabled_;
                 floatEnabled_ = 0;
@@ -354,7 +354,7 @@ uint32_t Ppc601::fastPure(uint32_t w, uint32_t info) {
     word_ = w;
     try {
         try {
-            (this->*kRuns[run])(w);
+            kRuns[run](*this, w);
             return 0;
         } catch (const Abort&) {
         }
@@ -398,7 +398,7 @@ uint32_t Ppc601::fastMemory(uint32_t w, uint32_t info) {
     if (!(ea & (bytes - 1)) && !(hid5_ & (write ? kHid5Stores : kHid5Loads))) {
         DataMemo& m = (write ? storeMemo_ : loadMemo_)[(ea >> kPageShift) & (kDataMemos - 1)];
         const bool held =
-            m.page == ea >> kPageShift && m.generation == dataMemoGeneration_ && m.tlbWrites == tlbWrites_;
+            m.page == ea >> kPageShift && m.generation == dataMemoGeneration_ && m.tlbStamp == utlbStamps_[m.set];
         // a store into the running block's page goes the whole way, for its check
         if ((held || dataMemoFor(ea, write, m)) && !(write && m.physical == (fastPhysical_ & ~kPageOffset))) {
             if (m.utlb) utlbReplace_[m.set] = m.replace;  // translatePage's hit
@@ -446,7 +446,7 @@ uint32_t Ppc601::fastBranch(uint32_t w, uint32_t info) {
     accessWim_ = fetchPageWim_;
     breakpointChecked_ = false;
     floatEnabled_ = 0;
-    (this->*kRuns[run])(w);
+    kRuns[run](*this, w);
     pc_ = nextPc_;
     if (timing_.clock >= jitUntil_) {
         if (idleOn_) ++idle_.countdown;  // the word ends the batch uncounted

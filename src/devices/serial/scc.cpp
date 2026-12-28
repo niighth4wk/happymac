@@ -203,7 +203,8 @@ void Scc::enhancedAccess(BusCycle& cycle, Channel c, bool dataPort) {
         return;
     }
     const unsigned reg = p.pointer;
-    p.pointer = 0;  // the pointer returns to wr0 after the access (3.6.4)
+    // the pointer stays: apple's serial drivers read ENRA and write it back on one
+    // select, then read the control port once to bring the pointer home
     uint8_t value = write ? static_cast<uint8_t>(cycle.data) : 0;
     if (hook_) hook_(c, write, 32 + reg, value);
     if (reg == 2) {
@@ -374,6 +375,8 @@ uint8_t Scc::liveStatus(Channel c) const {
     if (p.dcd) v |= kRr0Dcd;
     // sync/hunt: hunt state in sync modes
     if (!asynchronous(c) && p.hunting) v |= kRr0SyncHunt;
+    if (p.cts) v |= kRr0Cts;
+    if (p.lineLow) v |= kRr0BreakAbort;
     // underrun latch, normally 1 in async
     if (p.txUnderrunLatch) v |= kRr0TxUnderrun;
     return v;
@@ -543,11 +546,14 @@ bool Scc::sdlc(Channel c) const {
 }
 
 // bit time from the WR11 clock; zero when none
-Tick Scc::bitTicks(Channel c) const {
+Tick Scc::bitTicks(Channel c) const { return clockedBitTicks(c, (port_[c].wr[11] >> 3) & 0x03u); }
+
+// WR11's two clock choices have the same codes: bits 4-3 transmit, 6-5 receive
+Tick Scc::clockedBitTicks(Channel c, unsigned clockSource) const {
     if (!scheduler_ || !clock_ || clock_->masterRate() == 0) return 0;
     const Port& p = port_[c];
     double hz = 0.0;
-    switch ((p.wr[11] >> 3) & 0x03u) {
+    switch (clockSource) {
         case 0: hz = rtxcHz_[c]; break;
         case 2: {
             if (!(p.wr[14] & kWr14BrgEnable)) return 0;
@@ -592,6 +598,7 @@ void Scc::writeData(Channel c, uint8_t value) {
 void Scc::startAsync(Channel c) {
     Port& p = port_[c];
     if (p.shifting || !p.txBufferFull || !(p.wr[5] & kWr5TxEnable)) return;
+    if ((p.wr[3] & kWr3AutoEnables) && !p.cts) return;
     const Tick bit = bitTicks(c);
     if (bit == 0) return;
     p.shiftCharacter = p.txBuffer;
@@ -650,10 +657,21 @@ void Scc::slotEnded(Channel c, uint64_t generation) {
     if (asynchronous(c)) {
         ++p.charactersSent;
         // local loopback feeds the receiver and keeps TxD (2.6.1)
-        if (p.wr[14] & kWr14LocalLoopback) receive(c, p.shiftCharacter);
+        if (p.wr[14] & kWr14LocalLoopback) {
+            const unsigned width = txCharacterBits(c), data = p.shiftCharacter & ((1u << width) - 1u);
+            receive(c, static_cast<uint8_t>(data | unsigned(parityBit(p, data)) << width));
+        }
         if (characterSent_) {
             const unsigned width = txCharacterBits(c);
             characterSent_(c, static_cast<uint8_t>(p.shiftCharacter & ((1u << width) - 1u)));
+        }
+        if (p.line) {
+            const unsigned width = txCharacterBits(c), data = p.shiftCharacter & ((1u << width) - 1u);
+            unsigned bits = data << 1, count = 1 + width;
+            if (p.wr[4] & kWr4ParityEnable) bits |= unsigned(parityBit(p, data)) << count++;
+            // two stop bits are two; one and a half goes as one
+            for (unsigned i = 0; i < ((p.wr[4] & kWr4StopMask) == kWr4StopMask ? 2u : 1u); ++i) bits |= 1u << count++;
+            p.line->character({bits, count, bitTicks(c)});
         }
         p.slot = Slot::Idle;
         startAsync(c);
@@ -796,6 +814,58 @@ void Scc::characterArrived(Channel c, uint8_t character) {
     receive(c, character);
 }
 
+// WR4 D1: 1 is even parity
+bool Scc::parityBit(const Port& p, unsigned data) {
+    bool odd = false;
+    for (; data; data >>= 1) odd ^= data & 1u;
+    return odd == ((p.wr[4] & kWr4ParityEven) != 0);
+}
+
+void Scc::attachLine(Channel c, Line* line) {
+    port_[c].line = line;
+    port_[c].linePins = 0;
+    if (!line) return;
+    line->pins(false, false, false);
+    tellLine(c);
+}
+
+// WR5's outputs, to the cable when they change
+void Scc::tellLine(Channel c) {
+    Port& p = port_[c];
+    const uint8_t now = p.wr[5] & (kWr5DataTerminalReady | kWr5RequestToSend | kWr5SendBreak);
+    if (now == p.linePins) return;
+    p.linePins = now;
+    p.line->pins(now & kWr5DataTerminalReady, now & kWr5RequestToSend, now & kWr5SendBreak);
+}
+
+Scc::ReceiverFormat Scc::receiverFormat(Channel c) const {
+    const Port& p = port_[c];
+    const bool on = asynchronous(c) && (p.wr[3] & kWr3RxEnable) && !(p.wr[14] & kWr14LocalLoopback) &&
+                    (!(p.wr[3] & kWr3AutoEnables) || p.dcd);
+    return {on ? clockedBitTicks(c, (p.wr[11] >> 5) & 0x03u) : 0, rxCharacterBits(c),
+            (p.wr[4] & kWr4ParityEnable) != 0, (p.wr[4] & kWr4ParityEven) != 0};
+}
+
+void Scc::lineCharacter(Channel c, uint8_t character, bool parityError, bool framingError) {
+    receive(c, character, static_cast<uint8_t>((parityError ? unsigned(kRr1ParityError) : 0u) |
+                                               (framingError ? unsigned(kRr1CrcFramingError) : 0u)));
+}
+
+void Scc::lineBreak(Channel c, bool on) {
+    if (port_[c].lineLow == on) return;
+    port_[c].lineLow = on;
+    externalStatusChanged(c);
+}
+
+void Scc::clearToSend(Channel c, bool asserted) {
+    Port& p = port_[c];
+    if (p.cts == asserted) return;
+    p.cts = asserted;
+    externalStatusChanged(c);
+    if (asynchronous(c)) startAsync(c);
+    updateInterrupt();
+}
+
 // start, data, parity and stop bits at the receiver's width
 Tick Scc::characterTicks(Channel c) const {
     const Tick bit = bitTicks(c);
@@ -808,20 +878,22 @@ Tick Scc::characterTicks(Channel c) const {
     return bit * halves / 2u;
 }
 
-void Scc::receive(Channel c, uint8_t character) {
+void Scc::receive(Channel c, uint8_t character, uint8_t status) {
     Port& p = port_[c];
     if (!(p.wr[3] & kWr3RxEnable)) return;
     // curio's localtalk: enabling the transmitter disables the receiver (3.6.7.2)
     if ((p.enr & kEnrLocalTalk) && sdlc(c) && (p.wr[5] & kWr5TxEnable)) return;
     const unsigned width = rxCharacterBits(c);
-    const uint8_t value = static_cast<uint8_t>(character & ((1u << width) - 1u));
+    // right justified, a parity bit above fewer than eight bits, the rest ones (4.2.2)
+    const unsigned kept = width + ((p.wr[4] & kWr4ParityEnable) && width < 8 && asynchronous(c) ? 1u : 0u);
+    const uint8_t value = static_cast<uint8_t>(character | ~((1u << kept) - 1u));
     if (p.rxCount == kRxFifoDepth) {
         // overrun flags the overwritten character
         p.rxData[kRxFifoDepth - 1] = value;
-        p.rxStatus[kRxFifoDepth - 1] = kRr1RxOverrun;
+        p.rxStatus[kRxFifoDepth - 1] = static_cast<uint8_t>(status | kRr1RxOverrun);
     } else {
         p.rxData[p.rxCount] = value;
-        p.rxStatus[p.rxCount] = 0;
+        p.rxStatus[p.rxCount] = status;
         ++p.rxCount;
     }
     updateInterrupt();
@@ -831,8 +903,8 @@ uint8_t Scc::readData(Channel c) {
     Port& p = port_[c];
     if (p.rxCount == 0) return 0;
     const uint8_t value = p.rxData[0];
-    // errors latch when read until error reset
-    p.rr1Latched = static_cast<uint8_t>(p.rr1Latched | p.rxStatus[0]);
+    // parity and overrun latch when read until error reset; a framing error goes with its character (4.2.2)
+    p.rr1Latched = static_cast<uint8_t>(p.rr1Latched | (p.rxStatus[0] & (kRr1ParityError | kRr1RxOverrun)));
     for (unsigned i = 1; i < p.rxCount; ++i) {
         p.rxData[i - 1] = p.rxData[i];
         p.rxStatus[i - 1] = p.rxStatus[i];
@@ -905,11 +977,30 @@ bool Scc::channelInterruptPending(Channel c) const {
     return rxInterruptPending(p) || specialConditionPending(p);
 }
 
+// an sdlc line idles in flags unless told to mark; a transmitter that is off marks (4.4.1)
+bool Scc::marking(Channel c) const {
+    const Port& p = port_[c];
+    if (p.slot == Slot::Abort) return true;
+    if (p.shifting) return false;
+    return !sdlc(c) || !(p.wr[5] & kWr5TxEnable) || (p.wr[10] & kWr10MarkIdle);
+}
+
 void Scc::updateInterrupt() {
+    for (Channel c : {kChannelA, kChannelB})
+        if (port_[c].line) tellLine(c);
     // every state change ends here, so the request pins follow too
+    if (markingChanged_) {
+        for (Channel c : {kChannelA, kChannelB}) {
+            const bool on = marking(c);
+            if (on == wasMarking_[c]) continue;
+            wasMarking_[c] = on;
+            markingChanged_(c, on);
+        }
+    }
     updateWaitRequest(kChannelA);
     updateWaitRequest(kChannelB);
     if (interrupt_) interrupt_->drive(interruptDriver_, interruptPending());
+    if (interruptChanged_) interruptChanged_();
 }
 
 }  // namespace happymac

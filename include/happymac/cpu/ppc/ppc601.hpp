@@ -5,14 +5,19 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "happymac/cpu/ppc/ppc601_jit.hpp"
+#include "happymac/cpu/ppc/ppc_processor.hpp"
 
 namespace happymac {
+
+namespace ppc { struct FloatOutcome; }
 
 // machine state register bits; IBM numbering, bit 0 the msb (601UM table 2-9)
 namespace msr601 {
@@ -82,34 +87,8 @@ inline constexpr uint32_t kDataBreakpoint = 1u << (31 - 9);  ///< hid5 matched (
 }  // namespace dsisr601
 
 // the powerpc 601: instructions, mmu, unified cache and pipeline timing
-class Ppc601 {
+class Ppc601 final : public PpcProcessor {
 public:
-    // the 601 as bus master, big endian; false is TEA (601UM 8.2.5)
-    struct Bus {
-        std::function<bool(uint32_t address, unsigned bytes, uint64_t& value)> read;
-        std::function<bool(uint32_t address, unsigned bytes, uint64_t value)> write;
-        // optional: a board cache's look at a sector the 601 is about to read in (TC0 says
-        // whether it is an instruction fetch); the bytes to take where they differ from memory
-        std::function<const uint8_t*(uint32_t sectorBase, bool fetch)> sectorRead;
-        // optional: a page of plain memory, kept while *generation holds
-        std::function<const uint8_t*(uint32_t page)> readPage;
-        const uint32_t* generation = nullptr;
-        // optional: where a snoop's push lands; nullptr outside memory
-        std::function<uint8_t*(uint32_t physical, unsigned bytes)> snoopMemory;
-        // optional: each transaction's start and end (601UM 9.1)
-        enum class Transfer : uint8_t { SingleRead, SingleWrite, BurstRead, BurstWrite, AddressOnly };
-        std::function<void(Transfer, uint32_t address)> begin, end;
-        // optional: brings a batched board up to this instruction
-        std::function<void()> sync;
-        // optional: an i/o controller interface operation; false is TEA (601UM 9.6)
-        std::function<bool(uint32_t segment, uint32_t ea, unsigned bytes)> extendedTransfer;
-        // optional: moves when snoopMemory's map of memory changes
-        const uint32_t* memoryGeneration = nullptr;
-    };
-
-    // checkstop (601UM 5.4.2.2), a debug stop (hid1), or not built yet
-    enum class State { Running, Checkstop, DebugStop, NotBuilt };
-
     Ppc601();
 
     void attachBus(Bus bus) { bus_ = std::move(bus); }
@@ -132,56 +111,62 @@ public:
     // written in place, a clock an instruction; results and translation exact
     void setFaster(bool on);
     bool faster() const { return faster_; }
-    uint64_t idleInstructions() const { return idle_.repeated; }
+    uint64_t idleInstructions() const override { return idle_.repeated; }
     // run hot words through translated blocks (where the host can), exactly as one at a time
     void setJit(bool on) { jitOn_ = on && Ppc601Jit::available(); }
     bool jit() const { return jitOn_; }
+    // whole blocks of words timed together, exactly as one at a time
+    void setBlocks(bool on) { blocksOn_ = on; }
+    // the blocks as host code, where the host can
+    void setHostBlocks(bool on) { hostOn_ = on; }
+    uint64_t blockInstructions() const { return blockInstructions_; }
     uint64_t jitInstructions() const { return jitInstructions_; }
     uint64_t jitBlocks() const { return jit_.blocksMade() + fastJit_.blocksMade(); }
     uint64_t jitChanged() const { return jitChanged_ + fastChanged_; }
     // one instruction, or the exception taken in its place
     void step();
     // a hash of the registers software can see, with the instruction and clock counts
-    uint64_t stateHash() const;
+    uint64_t stateHash() const override;
 
     // --- state ---
-    State state() const { return state_; }
-    const std::string& stopReason() const { return stopReason_; }
-    uint32_t pc() const { return pc_; }
+    State state() const override { return state_; }
+    const std::string& stopReason() const override { return stopReason_; }
+    uint32_t pc() const override { return pc_; }
     void setPc(uint32_t pc) { pc_ = pc; }
-    uint32_t gpr(unsigned n) const { return r_[n & 31]; }
+    uint32_t gpr(unsigned n) const override { return r_[n & 31]; }
     void setGpr(unsigned n, uint32_t v) { r_[n & 31] = v; }
-    uint32_t cr() const { return cr_; }
+    uint32_t cr() const override { return cr_; }
     void setCr(uint32_t v) { cr_ = v; }
-    uint32_t xer() const { return xer_; }
+    uint32_t xer() const override { return xer_; }
     void setXer(uint32_t v) { xer_ = v & xer601::kImplemented; }
-    uint32_t lr() const { return lr_; }
+    uint32_t lr() const override { return lr_; }
     void setLr(uint32_t v) { lr_ = v; }
-    uint32_t ctr() const { return ctr_; }
+    uint32_t ctr() const override { return ctr_; }
     void setCtr(uint32_t v) { ctr_ = v; }
     uint32_t mq() const { return mq_; }
-    uint32_t msr() const { return msr_; }
+    uint32_t msr() const override { return msr_; }
     void setMsr(uint32_t v) {
+        openTiming();
         msr_ = v & msr601::kImplemented;
-        forgetTranslations();
+        modeChanged();
     }
-    uint32_t srr0() const { return srr0_; }
-    uint32_t srr1() const { return srr1_; }
-    uint32_t segment(unsigned n) const { return sr_[n & 15]; }
+    uint32_t srr0() const override { return srr0_; }
+    uint32_t srr1() const override { return srr1_; }
+    uint32_t segment(unsigned n) const override { return sr_[n & 15]; }
     void setSegment(unsigned n, uint32_t v) {
         sr_[n & 15] = v;
         forgetTranslations();
         purgeItlb();  // as mtsr would
     }
-    bool reservation() const { return reserved_; }
-    uint64_t fpr(unsigned n) const { return f_[n & 31]; }
+    bool reservation() const override { return reserved_; }
+    uint64_t fpr(unsigned n) const override { return f_[n & 31]; }
     void setFpr(unsigned n, uint64_t v) { f_[n & 31] = v; }
-    uint32_t fpscr() const { return fpscr_; }
+    uint32_t fpscr() const override { return fpscr_; }
     // as mfspr reads it in supervisor state; 0 if absent
-    uint32_t spr(unsigned n) const;
-    uint64_t instructions() const { return instructions_; }
+    uint32_t spr(unsigned n) const override;
+    uint64_t instructions() const override { return instructions_; }
     // pipeline clocks so far, bus stalls included (601UM ch. 7)
-    uint64_t cycles() const { return timing_.clock; }
+    uint64_t cycles() const override { return timing_.clock; }
     // the board held the processor for its bus tenures
     void stall(uint64_t clocks);
     // the faster processor: a clock an instruction, the pipeline level with it
@@ -201,20 +186,22 @@ public:
     // another master's transfer, snooped (601UM 4.7.8, table 4-7)
     void snoop(uint32_t physical, unsigned bytes, bool write);
     // the emulator's own: memory written behind the processor (an instrument's poke)
-    void memoryWritten(uint32_t physical, unsigned bytes) {
+    void memoryWritten(uint32_t physical, unsigned bytes) override {
         for (uint64_t p = physical & ~0xFFFull; p < uint64_t(physical) + bytes; p += 0x1000) notePageWrite(uint32_t(p));
     }
     static constexpr uint32_t kRtcHz = 7'812'500;  // 601UM 8.2.11.4
 
     // --- instruments ---
     static std::string disassemble(uint32_t word, uint32_t address);
-    void onInstruction(std::function<void(uint32_t address, uint32_t word)> f) { trace_ = std::move(f); }
+    std::string textOf(uint32_t word, uint32_t address) const override { return disassemble(word, address); }
+    void onInstruction(std::function<void(uint32_t address, uint32_t word)> f) override { trace_ = std::move(f); }
+    void setInstructionHook(bool on) override { hookOn_ = on; }
     // each exception taken: vector offset, srr0 and dar
-    void onException(std::function<void(uint32_t vector, uint32_t srr0, uint32_t dar)> f) { exceptionTrace_ = std::move(f); }
+    void onException(std::function<void(uint32_t vector, uint32_t srr0, uint32_t dar)> f) override { exceptionTrace_ = std::move(f); }
     // a data address translated touching nothing; translated forces msr[dt]
-    bool lookUp(uint32_t ea, uint32_t& physical, bool translated = false);
+    bool lookUp(uint32_t ea, uint32_t& physical, bool translated = false) override;
     // the cache's bytes laid over bytes read from memory
-    void overlayCache(uint32_t physical, unsigned count, uint8_t* bytes) const;
+    void overlayCache(uint32_t physical, unsigned count, uint8_t* bytes) const override;
     // 'I', 'S', 'E' or 'M', for tests
     char sectorState(uint32_t physical) const;
 
@@ -242,7 +229,17 @@ private:
     void execute(uint32_t w);
     // the emulator's own: the commonest words run straight from their decode, past the
     // nested dispatch execute() would take to the same code
-    using Run = void (Ppc601::*)(uint32_t);
+    using Run = void (*)(Ppc601&, uint32_t);
+    template <auto Member>
+    static void call(Ppc601& cpu, uint32_t w) { (cpu.*Member)(w); }
+    template <unsigned Major>
+    void executeMajor(uint32_t w);
+    void executeWord(uint32_t w);
+    template <unsigned Bytes, bool Update, bool Signed>
+    void runLoadX(uint32_t w);
+    template <unsigned Bytes>
+    void runStoreX(uint32_t w);
+    void runMtcrf(uint32_t w);
     static const Run kRuns[];
     static uint8_t runFor(uint32_t w);
     template <unsigned Bytes, bool Update, bool Signed> void runLoadD(uint32_t w);
@@ -268,8 +265,7 @@ private:
     void floatRoundToSingle(uint32_t w);
     void floatConvertToInteger(uint32_t w, bool towardZero);
     void floatCompare(uint32_t w, bool ordered);
-    void deliverFloat(unsigned d, uint64_t bits, uint32_t flags, uint32_t fprf, bool fr, bool fi, bool rc);
-    void suppressFloat(uint32_t flags, bool rc);
+    void finishFloat(unsigned d, const ppc::FloatOutcome& o, bool rc);
     void requireFloatingPoint();
 
     // --- the fpscr (601UM 2.2.3) ---
@@ -322,9 +318,7 @@ private:
         if (lru_[set][0] != fetchSectorWay_) touchLine(set, fetchSectorWay_);
         const uint8_t* p = fetchSector_ + (physical & (kCacheSectorBytes - 1));
         const uint32_t w = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
-        TimingOp& op = decoded_[(physical >> 5) & (kDecodedSectors - 1)].ops[(physical >> 2) & 7u];
-        if (op.word != w) op = describeTiming(w);
-        fetchedOp_ = &op;
+        fetchedOp_ = &decodedOp(decoded_[(physical >> 5) & (kDecodedSectors - 1)], physical, w);
         return w;
     }
     uint32_t fetchPhysical(uint32_t physical);
@@ -341,6 +335,8 @@ private:
         bool valid() const { return state[0] != Mesi::I || state[1] != Mesi::I; }
     };
     static constexpr unsigned kCacheSets = 64, kCacheWays = 8;
+    // where each line was last found: a guess, its tag checked
+    std::array<uint8_t, 4096> wayGuess_{};
     CacheLine* findLine(uint32_t physical, unsigned& way);
     const CacheLine* findLine(uint32_t physical) const;
     void touchLine(unsigned set, unsigned way);
@@ -358,6 +354,7 @@ private:
     void touchBoard() {
         if (boardTouched_) return;
         boardTouched_ = true;
+        if (inBlock_) leaveBlock((pc_ - blockPc_) / 4);
         if (bus_.sync) bus_.sync();
     }
     void endTransfer(Bus::Transfer t, uint32_t physical) { if (bus_.end) bus_.end(t, physical); }
@@ -407,11 +404,34 @@ private:
     uint32_t ptegAddress(uint32_t vsid, uint32_t ea, bool secondary) const;
     bool searchPageTable(uint32_t vsid, uint32_t ea, uint32_t& pteAddress, uint32_t& word1);
     void writeHistory(uint32_t pteAddress, uint32_t word1, unsigned bytes);
+    // --- data pages: a translation's outcome, kept while it holds ---
+    // a page of plain memory that raises nothing: its address, wim and utlb set (601UM 6.8.1)
+    struct DataMemo {
+        uint32_t page = ~0u, generation = 0, tlbStamp = 0;
+        uint8_t* host = nullptr;  // the page's bytes in place
+        uint32_t physical = 0;    // the page's physical address
+        uint8_t wim = 0;
+        uint8_t set = 128, replace = 0;  // a page not through the utlb: its last, no set's
+        bool utlb = false;
+    };
     uint32_t translatePage(uint32_t ea, uint32_t sr, Access access);
     void invalidateTlbSet(uint32_t ea);
     uint32_t translateData(uint32_t ea, Access access);
     uint32_t translateData(uint32_t ea, bool write) {
-        return translateData(ea, write ? Access::Store : Access::Load);
+        DataMemo& m = (write ? storeMemo_ : loadMemo_)[(ea >> 12) & (kDataMemos - 1)];
+        if (heldPage(m, ea)) return pagePhysical(m, ea);
+        const uint32_t physical = translateData(ea, write ? Access::Store : Access::Load);
+        if (!faster_) dataMemoFor(ea, write, m);
+        return physical;
+    }
+    // an access to a page like the last to it, by a utlb hit's or a bat's outcome
+    bool heldPage(const DataMemo& m, uint32_t ea) const {
+        return m.page == ea >> 12 && m.generation == dataMemoGeneration_ && m.tlbStamp == utlbStamps_[m.set];
+    }
+    uint32_t pagePhysical(const DataMemo& m, uint32_t ea) {
+        if (m.utlb) utlbReplace_[m.set] = m.replace;  // translatePage's hit
+        accessWim_ = m.wim;
+        return m.physical | (ea & 0xFFFu);
     }
     uint32_t translateFetch(uint32_t ea) {
         // the page the last fetch translated, kept until msr, a bat or a segment changes
@@ -423,11 +443,30 @@ private:
     }
     uint32_t translateFetchPage(uint32_t ea);
     bool fetchPageQuiet(uint32_t ea);
+    // --- the instruction queue over a translation change (601UM 7.2.1.1, table 2-16) ---
+    // a bat's mtspr, mtsr and tlbie purge no queue: the sector's later words were fetched already
+    void keepQueue();
+    // isync, rfi, mtmsr, hid0-2 and every exception
+    void purgeQueue() { queueKept_ = false; }
     // the emulator's own: the last fetch page's and bat data page's translations
     void forgetTranslations() {
+        generations_.fill(0);
+        modeChanged();
+    }
+    // the msr alone changed: a data page's translation holds again when its bits are back
+    void modeChanged() {
         fetchPageValid_ = false;
         dataBlockValid_ = false;
-        ++dataMemoGeneration_;
+        chooseDataPages();
+    }
+    void forgetDataPages() {
+        generations_.fill(0);
+        chooseDataPages();
+    }
+    void chooseDataPages() {
+        uint32_t& g = generations_[((msr_ & msr601::kDT) ? 1u : 0u) | ((msr_ & msr601::kPR) ? 2u : 0u)];
+        if (!g) g = ++lastGeneration_;
+        dataMemoGeneration_ = g;
     }
     bool inIoControllerSegment(uint32_t ea) const;  // t=1, not memory-forced
     [[noreturn]] void dataAccess(uint32_t ea, uint32_t dsisrBits, bool write);
@@ -435,6 +474,9 @@ private:
 
     // --- exceptions ---
     [[noreturn]] void raise(Ppc601Vector v, uint32_t srr0, uint32_t srr1Bits);
+    void enterException(Ppc601Vector v, uint32_t srr0, uint32_t srr1Bits);
+    // a taken trap, which system software lives on, without a c++ throw's microseconds
+    bool quietTraps_ = false, trapped_ = false;
     [[noreturn]] void program(uint32_t srr1Bit) { raise(Ppc601Vector::Program, pc_, srr1Bit); }
     [[noreturn]] void illegal() { program(srr1601::kIllegalInstruction); }
     [[noreturn]] void privileged() { program(srr1601::kPrivilegedInstruction); }
@@ -471,6 +513,9 @@ private:
     std::array<uint32_t, 16> sr_{};
     bool fetchPageValid_ = false;
     uint32_t fetchPage_ = 0, fetchPagePhysical_ = 0, fetchPageWim_ = 0;
+    // the queue's words fetched before a translation change, up to the sector's end
+    bool queueKept_ = false;
+    uint32_t queueNext_ = 0, queuePhysical_ = 0, queueWim_ = 0;
     // the last translation's wim bits (601UM 6.3) and address
     uint32_t accessWim_ = 0, lastPhysical_ = 0;
     bool dataBlockValid_ = false;
@@ -510,7 +555,8 @@ private:
     uint32_t fetchFaster(uint32_t physical);
     // 128 two-way sets by la13-la19, and each set's next way (601UM 6.8.1)
     std::array<TlbEntry, 256> utlb_{};
-    std::array<uint8_t, 128> utlbReplace_{};
+    std::array<uint8_t, 129> utlbReplace_{};  // the last is no set's: the emulator's own
+    std::array<uint32_t, 129> utlbStamps_{};  // moved as a set's entries change
     std::array<ItlbEntry, kItlbEntries> itlb_{};
     std::array<uint8_t, kItlbEntries> itlbOrder_{0, 1, 2, 3};  // entries, most recent first
     uint32_t pageWord1_ = 0;  // the pte word 1 the last page translation used
@@ -552,10 +598,13 @@ private:
         std::array<uint64_t, 3> fpDone{};  // the last three fp instructions' completions
         unsigned fpNext = 0;
         enum class Kind : uint8_t { Other, Branch, Synced, Trap, SlowMtspr } kind = Kind::Other;
-        Kind before = Kind::Other;
+        bool slow = false;  // the last word was one of the slow mtsprs
         bool linked = false, backward = false;
         uint8_t branchForm = 0, bo = 0, bi = 0;
     } timing_;
+    // how a word runs in a block: by itself; quietly; perhaps raising a float's exception; through
+    // memory or the board; or last, its time by its operand, or by the way it branches
+    enum class Place : uint8_t { Alone, Within, Float, Memory, FloatMemory, Keyed, Last };
     // the emulator's own: each word's timing decoded once, for the common forms
     struct TimingOp {
         uint32_t word = 0;
@@ -563,25 +612,47 @@ private:
         uint8_t cycles = 0, iwa = 0, use = 0, s1 = 0, s2 = 0, s3 = 0, dst = 0, update = 0, xer = 0, field = 0;
         uint8_t bytes = 0, base = 0, index = 0, flags = 0;
         uint8_t run = 0;  // its entry in kRuns
+        Place place = Place::Alone;
         int16_t displacement = 0;
+        uint32_t kind = 0;  // the same for words the timing model cannot tell apart
+        bool isBranch() const { return form == 2; }
     };
     // the emulator's own: decodes by physical sector, checked against the fetched word
     struct DecodedSector {
         uint32_t base = 1;  // the sector's physical address; 1 matches none
         uint16_t line = 0;  // its index in cache_
+        uint32_t stamp = 0;  // names these words; 0 when some may be another sector's
+        std::array<uint32_t, kCacheSectorBytes / 4> blocks{};  // from each word, in blocks_
         std::array<TimingOp, kCacheSectorBytes / 4> ops{};
     };
-    static constexpr unsigned kDecodedSectors = 1024;
-    std::array<DecodedSector, kDecodedSectors> decoded_{};
+    static constexpr unsigned kDecodedSectors = 8192;
+    std::vector<DecodedSector> decoded_{kDecodedSectors};
+    TimingOp& decodedOp(DecodedSector& d, uint32_t physical, uint32_t w) {
+        TimingOp& op = d.ops[(physical >> 2) & 7u];
+        if (op.word != w) {
+            decode(op, w);
+            d.stamp = 0;
+        }
+        return op;
+    }
+    void decode(TimingOp& op, uint32_t w);
+    static constexpr size_t kDecodes = 4096;  // words decoded lately, wherever they were
+    std::vector<TimingOp> decodes_;
+    static Place placeOf(const TimingOp& op, uint32_t w);
     const TimingOp* fetchedOp_ = nullptr;  // the decode of the word fetch() returned
     static TimingOp describeTiming(uint32_t w);
     void timeInstruction(const TimingOp& op);
     void timeSlowly(uint32_t w);
     void timeBranch(bool taken);
     void timeException();
+    void timeRaised();
     uint64_t issueInteger(uint64_t ready, unsigned ieCycles, unsigned iwaCycles = 0);
     uint64_t issueFloat(uint64_t ready, unsigned cycles, bool rc);
     void synchronize(unsigned ieCycles, unsigned iwaCycles, unsigned refetch);
+    // what a word's time hangs on beyond the pipeline: its operand, the precise modes
+    unsigned timingKey(const TimingOp& op) const;
+    unsigned timeKey_ = 0;  // the word's being timed
+    void stallTiming(uint64_t clocks);
     uint64_t drained() const;
     void dispatched(uint64_t idCycle);
     void redirected();
@@ -589,6 +660,136 @@ private:
     uint64_t instructions_ = 0;
     uint64_t stepClock_ = 0, stepsThisRun_ = 0;
     bool boardTouched_ = false;
+
+    // --- blocks and remembered timing (ppc601_blocks.cpp; the emulator's own) ---
+    struct Pipe {  // the pipeline relative to its clock
+        alignas(8) std::array<int16_t, 100> v{};
+    };
+    static Pipe pipeOf(const Timing& t);
+    void loadTiming();
+    void openTiming();
+    uint32_t pipeId();
+    void findPipe();
+    void forgetPipes();
+    void timeWord(const TimingOp& op, unsigned key);
+    std::vector<Pipe> pipes_;
+    std::vector<uint32_t> pipeSlots_;
+    uint32_t pipe_ = 0, pipeBase_ = 1;
+    bool pipeKnown_ = false;    // pipe_ is the state now
+    bool timingStale_ = false;  // only timing_'s clock is: the rest is pipe_'s
+    struct Move {  // a kind of word from a state
+        uint32_t from = 0, kind = 0, to = 0;
+        uint16_t key = 0, clocks = 0;
+        Timing::Kind after = Timing::Kind::Other;
+    };
+    std::vector<Move> moves_;
+    struct Settled {
+        uint32_t from = 0, to = 0;
+        uint64_t by = 0;
+    };
+    std::vector<Settled> settled_;
+    std::map<std::array<uint8_t, 16>, uint32_t> kinds_;
+    struct Course {  // a block's words begun in one state
+        uint32_t from = 0;
+        uint32_t stamp = 0;  // its sector's, 0 once those words are gone; beside from, compared with it
+        const uint8_t* code = nullptr;  // the block's host code, begun from another block
+        uint32_t slot = 0, page = 0;    // where its words are: in sectorStamps_, and the physical page
+        uint32_t block = 0;             // in blocks_
+        uint16_t lastBegins = 0;        // the last word, in clocks from the first
+        uint8_t way = 0;                // the line's
+        std::array<uint16_t, kCacheSectorBytes / 4> clocks{};  // since its start, as each ends
+        std::array<uint32_t, kCacheSectorBytes / 4> after{};
+        struct End {
+            uint32_t after = 0;
+            uint16_t clocks = 0;
+            uint8_t key = 0;
+        };
+        std::array<End, 3> ends{};
+        // what followed last time, by its last word's key; checked before it is used
+        struct Next {
+            uint32_t from = 0, stamp = 0;  // that course's
+            Course* course = nullptr;
+            uint32_t pc = 1;
+            uint16_t clocks = 0;  // the way there
+        };
+        std::array<Next, 3> next{};
+    };
+    struct Block {
+        uint8_t words = 0, oldest = 0, heat = 0;
+        bool keyed = false;   // its last word's time is one of a few
+        bool floats = false;
+        DecodedSector* sector = nullptr;
+        const TimingOp* ops = nullptr;
+        const uint8_t *code = nullptr, *body = nullptr;  // its host code, and that past the checks
+        std::array<Course, 4> courses{};
+    };
+    enum class Ran : uint8_t { None, Words, Ended };
+    Ran runBlocks(uint64_t count, uint64_t untilCycles);
+    bool findSector();
+    Course* follow(const Course::Next& next);
+    void placeCourse(Course& c) const;
+    Ran blockRaised(unsigned i, uint64_t untilCycles);
+    uint32_t makeBlock(DecodedSector& d, unsigned first);
+    Course& makeCourse(Block& b, const TimingOp* ops);
+    void timeEnd(Course& c, const TimingOp& op, unsigned key);
+    void leaveBlock(unsigned i);
+    std::deque<Block> blocks_;  // never moved: courses point at each other
+    std::vector<uint32_t> freeBlocks_;
+    uint32_t stamps_ = 0;
+    // the stamp of the decode that matches each cached sector's bytes, 0 for none
+    std::array<uint32_t, 2 * kCacheSets * kCacheWays> sectorStamps_{};
+    void bytesChanged(const CacheLine& line, unsigned sector) { sectorStamps_[2 * size_t(&line - cache_.data()) + sector] = 0; }
+    DecodedSector* blockSector_ = nullptr;
+    const uint32_t* blockStamp_ = nullptr;
+    const uint8_t* blockLru_ = nullptr;
+    unsigned blockSet_ = 0;
+    uint8_t blockWay_ = 0;
+    Course* course_ = nullptr;
+    uint32_t blockPc_ = 0;
+    uint64_t blockClock_ = 0;
+    // --- blocks as host code (ppc601_host.cpp; the emulator's own) ---
+    template <class Core> friend struct HostWords;
+    struct Writer;
+    using HostEnter = uint32_t (*)(Ppc601*, const uint8_t*);
+    // why the code came back: a way not joined, a word it stopped at, or its run's end
+    static constexpr uint32_t kHostMiss = 1, kHostStop = 2, kHostDone = 3;
+    static constexpr uint8_t kHostHeat = 8;  // times a block is met before it has code
+    struct HostShared {
+        std::array<const uint8_t*, 8> access{};
+        std::array<std::array<const uint8_t*, 8>, 3> conditions{};
+        std::array<const uint8_t*, 2> carry{};
+        std::array<const uint8_t*, 3> miss{};
+        const uint8_t *word = nullptr, *touch = nullptr, *page = nullptr, *jump = nullptr, *keyed = nullptr;
+        const uint8_t *missed = nullptr, *out = nullptr;
+        HostEnter enter = nullptr;
+    } shared_;
+    // where an access to a sector went, kept while its translation and its line hold
+    struct Reach {
+        uint32_t sector = ~0u, generation = 0, tlbStamp = 0, tag = 0;
+        int32_t line = 0, state = 0;  // from r_
+        uint16_t slot = 0;
+        uint8_t tlbSet = 0, replace = 0, way = 0;
+    };
+    static constexpr unsigned kReaches = 1024, kJumps = 1024, kNoUtlbSet = 128;
+    std::array<Reach, kReaches> loadReaches_{}, storeReaches_{};
+    std::array<Course::Next, kJumps> jumps_{};  // what followed a register's branch, by address and state
+    uint64_t hostEpoch_ = 0, hostLimit_ = 0, hostClock_ = 0;
+    Course* hostTarget_ = nullptr;
+    uint32_t hostMark_ = 0, hostBudget_ = 0, hostStop_ = 0, hostPc_ = 0, hostWay_ = 0;
+    uint32_t slowValue_ = 0, slowAddress_ = 0, slowPlace_ = 0;
+    Ran hostRan_ = Ran::None;
+    bool hostOn_ = true;
+    bool writeHostShared();
+    bool hostReady();
+    void writeHostBlock(Block& b);
+    uint32_t hostRun(Course& c, const Block& b, uint32_t budget, uint64_t untilCycles);
+    void hostCount(unsigned words);
+    static uint32_t hostReach(Ppc601* cpu, uint32_t ea, uint32_t store);
+    static uint32_t hostWord(Ppc601* cpu, uint32_t i);
+    static uint32_t hostAccessWord(Ppc601* cpu, uint32_t i);
+    static uint32_t hostPage(Ppc601* cpu, uint32_t pc);
+    bool blocksOn_ = true, inBlock_ = false;
+    uint64_t blockInstructions_ = 0;
 
     // --- idle passes (ppc601_idle.cpp; the emulator's own) ---
     enum class IdlePhase : uint8_t { Waiting, Seeking, Recording };
@@ -639,6 +840,7 @@ private:
         ++t.accesses;
     }
     void idleNoteWrite(uint32_t physical, unsigned bytes, const uint8_t* before);
+    void idleShiftTiming(uint64_t by);
     void idleNewPass();
     bool idleCounterPass();
     bool idleCounterHolds() const;
@@ -653,6 +855,8 @@ private:
     void idleLook(uint64_t count, uint64_t untilCycles);
     void idleRepeat(uint64_t n);
     std::function<void(uint32_t, uint32_t)> trace_;
+    bool hookOn_ = true;
+    bool hooked() const { return hookOn_ && trace_; }
     std::function<void(uint32_t, uint32_t, uint32_t)> exceptionTrace_;
 
     // --- translated blocks (ppc601_jit.cpp; the emulator's own) ---
@@ -715,21 +919,11 @@ private:
     static uint32_t fastBranchFor(Ppc601* cpu, uint32_t w, uint32_t info) { return cpu->fastBranch(w, info); }
     static uint32_t fastMemoryFor(Ppc601* cpu, uint32_t w, uint32_t info) { return cpu->fastMemory(w, info); }
 
-    // --- the faster processor's data pages: a translation's outcome, kept while it holds ---
-    // what translateData and the access do for a page of plain memory that raises nothing:
-    // the address, the wim, and on a utlb hit the set's replacement bit (601UM 6.8.1)
-    struct DataMemo {
-        uint32_t page = ~0u, generation = 0, tlbWrites = 0;
-        uint8_t* host = nullptr;  // the page's bytes in place
-        uint32_t physical = 0;    // the page's physical address
-        uint8_t wim = 0;
-        uint8_t set = 0, replace = 0;
-        bool utlb = false;
-    };
-    static constexpr unsigned kDataMemos = 64;
+    static constexpr unsigned kDataMemos = 256;
     bool dataMemoFor(uint32_t ea, bool write, DataMemo& memo);
     std::array<DataMemo, kDataMemos> loadMemo_{}, storeMemo_{};
-    uint32_t dataMemoGeneration_ = 1;  // moved by forgetTranslations and the memory map
+    uint32_t dataMemoGeneration_ = 1, lastGeneration_ = 1;  // moved by forgetTranslations and the memory map
+    std::array<uint32_t, 4> generations_{};                 // each msr[dt] and msr[pr]'s, 0 once forgotten
 
     // --- writes to memory, counted by page (hashed), so a block checks its words only after one ---
     static constexpr unsigned kWriteSlots = 4096;

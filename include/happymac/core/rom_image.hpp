@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,7 +17,7 @@ struct RomIdentity {
     const char* machine;
     const char* revision;
     // other models' profile ids this image also serves
-    const char* also[8] = {};
+    const char* also[12] = {};
 };
 
 // a loaded rom image
@@ -46,6 +47,8 @@ public:
 
     // identify by checksum, or nullptr
     const RomIdentity* identify() const;
+    // every image known, for a check of the table
+    static std::span<const RomIdentity> known();
 
 private:
     explicit RomImage(std::vector<uint8_t> b) : bytes_(std::move(b)) {}

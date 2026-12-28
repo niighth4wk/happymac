@@ -25,6 +25,8 @@ public:
         clock_.observe([this](bool level) { clockChanged(level); });
     }
 
+    virtual ~IicRegisterSlave() = default;
+
     struct Transfer {
         uint8_t address;            ///< the byte after the start, with R/W in bit 0
         std::vector<uint8_t> bytes; ///< what followed, written or read
@@ -36,6 +38,12 @@ public:
     const std::array<uint8_t, 256>& registers() const { return registers_; }
     using Hook = std::function<void(uint8_t byte, bool isAddress, bool acked)>;
     void onByte(Hook h) { hook_ = std::move(h); }
+
+protected:
+    // the byte a read takes next; all ones leaves the line alone
+    virtual uint8_t nextRead() { return 0xFF; }
+    // the index-th byte written after the address
+    virtual void byteWritten(uint8_t, unsigned) {}
 
 private:
     enum class State { Idle, Address, Write, Read };
@@ -60,7 +68,7 @@ private:
         if (level) {                         // a bit is sampled on the rising edge
             if (ackPending_) return;         // the master is reading our ACK
             if (state_ == State::Read) {
-                if (bits_ == 8) {            // the master's acknowledge of our byte
+                if (bits_ == 9) {            // the master's acknowledge of our byte
                     masterAcked_ = data_.level() == false;
                 }
                 return;
@@ -72,21 +80,6 @@ private:
             return;
         }
         // falling edge: the slave changes its output
-        if (state_ == State::Read) {
-            if (bits_ == 8) {                // the master has taken the ACK slot
-                bits_ = 0;
-                if (!masterAcked_) { state_ = State::Idle; release(); return; }
-            }
-            const uint8_t out = readByte_;
-            if (bits_ == 0) {
-                readByte_ = 0xFF;
-                if (!transfers_.empty()) transfers_.back().bytes.push_back(out);
-            }
-            const bool bit = ((out >> (7 - bits_)) & 1u) != 0;
-            drive(!bit);
-            ++bits_;
-            return;
-        }
         if (ackPending_) {                   // the 9th clock is over: release SDA
             ackPending_ = false;
             release();
@@ -99,6 +92,23 @@ private:
             }
             return;
         }
+        if (state_ == State::Read) {
+            if (bits_ == 8) {                // the ninth clock is the master's
+                bits_ = 9;
+                release();
+                return;
+            }
+            if (bits_ == 9) {                // the master has taken the ACK slot
+                bits_ = 0;
+                if (!masterAcked_) { state_ = State::Idle; release(); return; }
+                readByte_ = nextRead();
+                if (!transfers_.empty()) transfers_.back().bytes.push_back(readByte_);
+            }
+            const bool bit = ((readByte_ >> (7 - bits_)) & 1u) != 0;
+            drive(!bit);
+            ++bits_;
+            return;
+        }
         if (bits_ == 8) {
             bool ack = true;
             if (state_ == State::Address) {
@@ -108,7 +118,7 @@ private:
                 if (ack) {
                     transfers_.push_back({byte_, {}});
                     state_ = (byte_ & 1u) ? State::Read : State::Write;
-                    if (state_ == State::Read) { readByte_ = 0xFF; masterAcked_ = true; }
+                    if (state_ == State::Read) { readByte_ = nextRead(); masterAcked_ = true; }
                 } else {
                     state_ = State::Idle;
                 }
@@ -117,6 +127,7 @@ private:
                 if (!transfers_.empty()) {
                     auto& bytes = transfers_.back().bytes;
                     bytes.push_back(byte_);
+                    byteWritten(byte_, unsigned(bytes.size() - 1));
                     if (bytes.size() == 2) registers_[bytes[0]] = byte_;
                 }
                 if (hook_) hook_(byte_, false, true);

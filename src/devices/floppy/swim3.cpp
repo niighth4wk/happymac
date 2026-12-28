@@ -241,7 +241,8 @@ Tick Swim3::revolutionTicks() {
     const unsigned centiRpm = currentDrive().centiRpm();
     const Hertz master = machine_.clock().masterRate();
     if (centiRpm == 0) return Tick(master);
-    return Tick(uint64_t(master) * 60u * 100u / centiRpm);
+    // in ticks throughout: the product passes 64 bits
+    return Tick(master) * 60u * 100u / centiRpm;
 }
 
 uint32_t Swim3::ringCells() {

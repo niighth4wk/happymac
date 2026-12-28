@@ -391,10 +391,8 @@ private:
         // not a real configuration (a test's size): one bank
     }
 
-    // the ram-size bits pick the address line that selects bank b (GMFH
-    // ch. 4); lines above it are not decoded, so the banks alternate
-    // through block 0, and each bank's simms repeat through its window
-    // the rom's sizing needs bank b to end at twice the boundary
+    // the ram-size bits pick the address line that selects bank b (GMFH ch. 4)
+    // lines above it are not decoded, so the banks repeat
     void placeBanks() {
         const unsigned bits = (ramSize1Line_.level() ? 2u : 0u) | (ramSize0Line_.level() ? 1u : 0u);
         const Address boundary = static_cast<Address>(kBankBytes[bits]);

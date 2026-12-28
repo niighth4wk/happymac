@@ -20,7 +20,10 @@ void Ppc601::trap(unsigned to, uint32_t a, uint32_t b) {
     const bool hit = ((to & kToLessSigned) && sa < sb) || ((to & kToGreaterSigned) && sa > sb) ||
                      ((to & kToEqual) && a == b) || ((to & kToLessUnsigned) && a < b) ||
                      ((to & kToGreaterUnsigned) && a > b);
-    if (hit) program(srr1601::kTrap);
+    if (!hit) return;
+    if (!quietTraps_) program(srr1601::kTrap);
+    enterException(Ppc601Vector::Program, pc_, srr1601::kTrap);
+    trapped_ = true;
 }
 
 // --- the POWER shifts with MQ (601UM table 3-9, which ranks above ch. 10's sllq) ---
@@ -114,10 +117,13 @@ void Ppc601::executeGroup31(uint32_t w) {
     case 491:    // divw
     case 459: {  // divwu
         const bool isSigned = xo9(w) == 491;
-        if (rb == 0 || (isSigned && ra == 0x80000000u && rb == 0xFFFFFFFFu))
-            notBuilt("a divide the 601 manual leaves undefined");
-        r_[d] = isSigned ? uint32_t(int32_t(ra) / int32_t(rb)) : ra / rb;
-        if (oe(w)) setOverflow(false);
+        // a divider of one quotient bit a step, on magnitudes, the sign last: by zero every bit
+        // is 1, and -2^31 / -1 is 2^31 (undefined in the 601UM; as measured on a 601 by DingusPPC)
+        const bool minByMinusOne = isSigned && ra == 0x80000000u && rb == 0xFFFFFFFFu;
+        if (rb == 0) r_[d] = isSigned && (ra >> 31) ? 1u : 0xFFFFFFFFu;
+        else if (minByMinusOne) r_[d] = 0x80000000u;
+        else r_[d] = isSigned ? uint32_t(int32_t(ra) / int32_t(rb)) : ra / rb;
+        if (oe(w)) setOverflow(rb == 0 || minByMinusOne);
         if (rc(w)) setCr0(r_[d]);
         return;
     }
@@ -251,7 +257,8 @@ void Ppc601::executeGroup31(uint32_t w) {
     case 146:  // mtmsr
         requireSupervisor();
         msr_ = rs & msr601::kImplemented;
-        forgetTranslations();
+        modeChanged();
+        purgeQueue();
         checkFloatEnabledByMsr();
         return;
     case 595:  // mfsr
@@ -264,12 +271,14 @@ void Ppc601::executeGroup31(uint32_t w) {
         return;
     case 210:  // mtsr
         requireSupervisor();
+        keepQueue();
         sr_[(w >> 16) & 15] = rs;
         forgetTranslations();
         purgeItlb();
         return;
     case 242:  // mtsrin
         requireSupervisor();
+        keepQueue();
         sr_[rb >> 28] = rs;
         forgetTranslations();
         purgeItlb();

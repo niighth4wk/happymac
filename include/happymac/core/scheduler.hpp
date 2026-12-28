@@ -144,11 +144,20 @@ public:
         return add(now_ + delay, std::move(action), name, true);
     }
 
-    // an event that changes nothing the processor can see (a dma sample to the
-    // speaker), or says so when it does (noteSeen): it runs at its time and an
-    // idle pass is proved across it; repeats end before it, for what it schedules
+    // an event the processor cannot see, unless it calls noteSeen;
+    // an idle pass is proved across it, repeats end before it
     Handle scheduleQuietAfter(Tick delay, Action action, const char* name = "") {
         return add(now_ + delay, std::move(action), name, false, true);
+    }
+    // a quiet event already known to change something the processor can see
+    Handle scheduleShownAfter(Tick delay, Action action, const char* name = "") {
+        return scheduleShown(now_ + delay, std::move(action), name);
+    }
+    Handle scheduleShown(Tick when, Action action, const char* name = "") {
+        const Handle h = add(when, std::move(action), name, false, true);
+        for (Event& e : queue_)
+            if (e.handle == h) e.shown = true;
+        return h;
     }
     Handle scheduleQuiet(Tick when, Action action, const char* name = "") {
         return add(when, std::move(action), name, false, true);
@@ -216,6 +225,29 @@ public:
         if (quiet) *quiet = q;
         return next;
     }
+    // the events nobody can see, host polls that bring nothing among them, run ahead of the
+    // processor, up to `limit`: the time of the first left waiting, the far future when none
+    Tick runUnseen(Tick limit) {
+        while (!queue_.empty()) {
+            const Event& first = queue_.front();
+            if (first.cancelled) {
+                popTop();
+                continue;
+            }
+            if (!unseen(first) || first.when > limit) return first.when;
+            Event e = popTop();
+            now_ = e.when;
+            if (hook_) hook_(std::string(e.name));
+            const unsigned long long before = eventsRun_;
+            e.action();
+            if (eventsRun_ != before) return now_;
+        }
+        return ~Tick(0);
+    }
+    // whether the next event is one of those
+    bool nextUnseen() const {
+        return !queue_.empty() && unseen(queue_.front());
+    }
     // host polls due before `to` wait until then, in their order
     void deferHostPolls(Tick to) {
         bool moved = false;
@@ -261,12 +293,15 @@ private:
         bool hostPoll = false;
         bool quiet = false;
         bool silent = false;
+        bool shown = false;
         // ties break on handle, for determinism
         bool operator<(const Event& o) const {
             if (when != o.when) return when > o.when;
             return handle > o.handle;
         }
     };
+
+    static bool unseen(const Event& e) { return e.hostPoll || (e.quiet && !e.shown); }
 
     Handle add(Tick when, Action action, const char* name, bool hostPoll, bool quiet = false,
                bool silent = false) {

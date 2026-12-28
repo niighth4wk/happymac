@@ -169,8 +169,8 @@ private:
 
     // read on use; boards set clocks late
     Hertz masterRate() const { return machine_.clock().masterRate(); }
-    Tick microseconds(unsigned us) const { return Tick(uint64_t(masterRate()) * us / 1'000'000u); }
-    Tick milliseconds(unsigned ms) const { return Tick(uint64_t(masterRate()) * ms / 1000u); }
+    Tick microseconds(unsigned us) const { return Tick(masterRate()) * us / 1'000'000u; }
+    Tick milliseconds(unsigned ms) const { return Tick(masterRate()) * ms / 1000u; }
 
     std::string name_;
     Machine& machine_;

@@ -25,6 +25,7 @@
 #include "happymac/devices/controllers/amic.hpp"
 #include "happymac/devices/controllers/hmc.hpp"
 #include "happymac/devices/controllers/l2_cache.hpp"
+#include "happymac/devices/expansion/hpv_card.hpp"
 #include "happymac/devices/expansion/bart.hpp"
 #include "happymac/devices/expansion/nubus_slots.hpp"
 #include "happymac/devices/floppy/floppy_drive.hpp"
@@ -36,14 +37,13 @@
 #include "happymac/devices/serial/scc.hpp"
 #include "happymac/devices/video/ariel.hpp"
 #include "happymac/devices/sound/awacs.hpp"
-#include "happymac/devices/system/via.hpp"
-#include "happymac/machines/machine.hpp"
+#include "happymac/machines/powermac/power_mac_board.hpp"
 
 namespace happymac {
 
 // a 601 at 60 MHz on a 30 MHz bus, with the hmc, amic, curio, swim iii,
 // awacs, ariel ii, bart and cuda (DN ch. 2)
-class PowerMacintosh6100 {
+class PowerMacintosh6100 : public PowerMacBoard {
 public:
     // --- the physical map (DN table 2-5) ---
     static constexpr uint32_t kRomBase = 0x40000000;
@@ -75,16 +75,34 @@ public:
         bool fastScsi;
         // bart 21, slot-specific bursts (enhanced models DN table 1-3)
         bool bart21;
+        // the 9150's fat amic, and with it nubus slot $A (9150 DN p. 7)
+        Amic::Kind amic;
+        // the cache simm offered (9150 DN p. 5; service source p. 3)
+        uint32_t cacheSimmBytes;
     };
-    static constexpr Model k6100{"Power Macintosh 6100", 0xA55A3010, 60'000'000, 2, 1, false, false, false, false};
-    static constexpr Model k7100{"Power Macintosh 7100", 0xA55A3012, 66'000'000, 2, 2, true, true, false, false};
-    static constexpr Model k8100{"Power Macintosh 8100", 0xA55A3013, 80'000'000, 2, 4, true, true, true, false};
+    static constexpr Model k6100{"Power Macintosh 6100", 0xA55A3010, 60'000'000, 2, 1, false, false, false, false,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+    static constexpr Model k7100{"Power Macintosh 7100", 0xA55A3012, 66'000'000, 2, 2, true, true, false, false,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+    static constexpr Model k8100{"Power Macintosh 8100", 0xA55A3013, 80'000'000, 2, 4, true, true, true, false,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
     // the enhanced models: their base boards' ids, faster clocks (enhanced models DN tables 1-2, ch. 2);
     // the 8100s' bus is a third of the processor's: 33.3333 and 36.6667 MHz
-    static constexpr Model k6100at66{"Power Macintosh 6100/66", 0xA55A3010, 66'000'000, 2, 1, false, false, false, false};
-    static constexpr Model k7100at80{"Power Macintosh 7100/80", 0xA55A3012, 80'000'000, 2, 2, true, true, false, false};
-    static constexpr Model k8100at100{"Power Macintosh 8100/100", 0xA55A3013, 100'000'000, 3, 4, true, true, true, true};
-    static constexpr Model k8100at110{"Power Macintosh 8100/110", 0xA55A3013, 110'000'000, 3, 4, true, true, true, true};
+    static constexpr Model k6100at66{"Power Macintosh 6100/66", 0xA55A3010, 66'000'000, 2, 1, false, false, false, false,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+    static constexpr Model k7100at80{"Power Macintosh 7100/80", 0xA55A3012, 80'000'000, 2, 2, true, true, false, false,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+    static constexpr Model k8100at100{"Power Macintosh 8100/100", 0xA55A3013, 100'000'000, 3, 4, true, true, true, true,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+    static constexpr Model k8100at110{"Power Macintosh 8100/110", 0xA55A3013, 110'000'000, 3, 4, true, true, true, true,
+                                   Amic::Kind::Amic, L2Cache::kSimmBytes};
+
+    // the workgroup server 9150: the 8100's board in the quadra 950's case, id straps 100
+    // (its DN tables 1, 2, 4)
+    static constexpr Model k9150at80{"Workgroup Server 9150/80", 0xA55A3014, 80'000'000, 2, 4, true, true, true, false,
+                                     Amic::Kind::Fat1, 512u * 1024};
+    static constexpr Model k9150at120{"Workgroup Server 9150/120", 0xA55A3014, 120'000'000, 3, 4, true, true, true, true,
+                                      Amic::Kind::Fat2, 1024u * 1024};
 
     // ticks a bus clock: whole processor clocks, so a third of 100 MHz stays exact
     Tick busTicks() { return machine_.clock().ticksPerCycle(model_.cpuClock) * model_.busRatio; }
@@ -100,11 +118,6 @@ public:
     static constexpr uint32_t kEthernetPromBase = 0x50F08000;
     static constexpr uint32_t kScsiBase = 0x50F10000;
     static constexpr uint32_t kAwacsBase = Awacs::kBase;
-    // the codec's input pins with both jacks empty (051-0333 sheet 19)
-    static constexpr uint8_t kAwacsInputPins = 0b1000;
-    // a plug in the sound input jack opens its two switch contacts:
-    // InputSense (P_IN_2) pulled up, MicSense* (P_IN_3) pulled down (051-0333 sheet 19)
-    static constexpr uint8_t kAwacsInputPinsPlugged = 0b0100;
     // the amic's EMMO pin, pulled up with no tester (051-0333 sheets 12, 21)
     static constexpr bool kEmmoLevel = true;
     // the amic's undecoded-address error: 40 us, 1 / 25,000 s (DN "Memory Management")
@@ -120,30 +133,6 @@ public:
     // --- clocks (DN tables 2-2, 2-3); the 6100's processor and bus, the rest shared ---
     static constexpr Hertz kCpuClock = 60'000'000;
     static constexpr Hertz kBusClock = 30'000'000;
-    static constexpr Hertz kIoClock = 31'334'400;
-    // the i/o oscillator halved twice: c16m, then c8m (051-0333 sheet 11)
-    static constexpr Hertz kSccClock = kIoClock / 2;
-    static constexpr Hertz kRtcClock = kIoClock / 4;
-    // the scc's rtxc, as the rom's serial driver divides it
-    static constexpr Hertz kSccRtxcClock = rate::kScc;
-    // 20MhzClk: mace's xtal and curio's SCSICLK (sheets 11, 13)
-    static constexpr Hertz kEthernetClock = 20'000'000;
-    // the vias' clock: the i/o clock over 40 (derived, 783.36 kHz as every mac)
-    static constexpr Hertz kViaClock = kIoClock / 40;
-    static constexpr Hertz kCudaClock = Egret::kFastHz;
-
-    // cuda's link through VIA1 PB3-PB5 (VIA1InitPDM)
-    enum Via1PortB : unsigned { kTreq = 3, kByteAck = 4, kTip = 5 };
-    // cuda's own pins, as the quadra 840av's
-    enum CudaPortA : unsigned {
-        kCudaShutdownEnable = 0, kCudaPowerKey = 2, kCudaPa4 = 4, kCudaAdbIn = 6, kCudaAdbOut = 7,
-    };
-    enum CudaPortB : unsigned {
-        kCudaPowerSense = 0, kCudaTreq = 1, kCudaByteAck = 2, kCudaTip = 3,
-        kCudaViaClock = 4, kCudaViaData = 5, kCudaIicData = 6, kCudaIicClock = 7,
-    };
-    // pc2 is CudaNmi*, pc3 the reset (8100 board 051-0333 sheet 16)
-    enum CudaPortC : unsigned { kCudaNmi = 2, kCudaReset = 3 };
 
     PowerMacintosh6100(RomImage rom, std::vector<uint8_t> cudaRom)
         : PowerMacintosh6100(std::move(rom), std::move(cudaRom), Simms{0, false}) {}
@@ -159,11 +148,8 @@ public:
     static constexpr size_t kLargestBankBytes = 16u * 1024u * 1024u;
     static constexpr size_t kLargestPairBytes = 4 * kLargestBankBytes;
     PowerMacintosh6100(RomImage rom, std::vector<uint8_t> cudaRom, Simms simms, const Model& model = k6100)
-        : model_(model),
-          rom_(std::move(rom)),
-          machine_(model.name, AddressDecoder::Unmapped::BusError),
-          romDevice_("ROM", rom_.bytes()),
-          cuda_(std::move(cudaRom)) {
+        : PowerMacBoard(model.name, std::move(rom), std::move(cudaRom), model.cpuClock),
+          model_(model) {
         cpuId_.value = model.cpuId;
         fitSimms(simms);
         configureClocks();
@@ -171,25 +157,15 @@ public:
         configureWiring();
         attachProcessor();
         if (model_.bart21) bart_.setId(Bart::kBart21Id);
+        amic_.setKind(model_.amic);
         if (model_.nuBusOnBoard) decodeBart("BART");
     }
 
-    Machine& machine() { return machine_; }
-    Ppc601& cpu() { return cpu_; }
     Ram& ram() { return ram_; }
-    Via& via1() { return via1_; }
     Amic& amic() { return amic_; }
     Hmc& hmc() { return hmc_; }
-    Awacs& awacs() { return awacs_; }
-    Egret& cuda() { return cuda_; }
-    AdbWire& adbWire() { return adbWire_; }
-    AdbMouse& adbMouse() { return adbMouse_; }
     Scc& scc() { return scc_; }
     Mace& mace() { return mace_; }
-    // a unit's own address in its prom
-    void setStationAddress(const std::array<uint8_t, 6>& station) {
-        ethernetProm_.program(ethernetPromImage(station));
-    }
     Ariel& ariel() { return ariel_; }
     // curio's bus: the only one on the 6100 and 7100, the external one on the 8100
     ScsiBus& scsiBus() { return scsiBus_; }
@@ -201,7 +177,7 @@ public:
     // --- the cache simm: the hmc's l2 cache, 256 KB (DN ch. 2, 4) ---
     // fitted before power-on; its size pins are latched at reset (PDM ERS A.1 4.5)
     void fitCacheSimm(bool fitted) {
-        l2_.fit(fitted ? L2Cache::kSimmBytes : 0);
+        l2_.fit(fitted ? model_.cacheSimmBytes : 0);
         hmc_.setCacheSizePins(l2_.sizePins());
     }
     bool cacheSimmFitted() const { return l2_.fitted(); }
@@ -211,7 +187,13 @@ public:
     // $E (DN ch. 4); on the 7100 and 8100 bart on the board and slots $B-$D, the pds
     // being slot $E (DN ch. 1; ROM source NuBusInfoCFusion; 051-0333 sheets 22, 23) ---
     static constexpr unsigned kAdapterSlot = 0xE;
-    static constexpr unsigned kFirstBoardSlot = 0xB, kBoardSlots = 3;
+    static constexpr unsigned kFirstBoardSlot = 0xA, kBoardSlots = 4;
+    // slot $A only with the fat amic that takes its interrupt
+    unsigned firstBoardSlot() const { return model_.amic == Amic::Kind::Amic ? 0xB : 0xA; }
+    static constexpr unsigned kPdsSlot = 0xE;
+    // the vram expansion card in the pds, or null
+    HpvCard* hpvCard() { return hpv_.get(); }
+    const HpvCard* hpvCard() const { return hpv_.get(); }
     // cards before power-on; on the 6100 a card brings the adapter with it, an empty
     // adapter is not offered
     void fitSlotCards(const std::vector<NuBusFit>& fits) {
@@ -227,8 +209,19 @@ public:
                 return;
             }
             slotsFitted_ = true;
-            cards_.fit(machine_, fits, kFirstBoardSlot, kBoardSlots,
-                       [this](unsigned index) -> Signal& { return *nuBusIrqLine_[index]; });
+            // the pds, slot $E, takes the hpv card and nothing else here
+            std::vector<NuBusFit> nuBus;
+            for (const NuBusFit& f : fits) {
+                const bool hpv = !f.declarationRom.empty() &&
+                                 NuBusCard("probe", f.slot, f.declarationRom).boardId() == HpvCard::kBoardId;
+                if (f.slot != kPdsSlot && !hpv) nuBus.push_back(f);
+                else if (f.slot == kPdsSlot && hpv && !hpv_) fitHpvCard(f);
+                else cards_.refuse(f.slot);
+            }
+            const unsigned first = firstBoardSlot();
+            cards_.fit(machine_, nuBus, first, kFirstBoardSlot + kBoardSlots - first, [this, first](unsigned index) -> Signal& {
+                return *nuBusIrqLine_[first - kFirstBoardSlot + index];
+            });
             // the cards' spaces go ahead of the unassigned space
             while (unassignedRule_ + 1 < d.rules().size()) {
                 const size_t last = d.rules().size() - 1;
@@ -242,6 +235,27 @@ public:
         cards_.fit(machine_, fits, kAdapterSlot, 1, [this](unsigned) -> Signal& { return pdsIrqLine_; });
         if (d.rules().size() == before) return;
         decodeBart("BART (NuBus adapter card)");
+    }
+    // the 7100's card has 128K-deep chips, the 8100's 256K-deep (DN ch. 4, VRAM SIMMs)
+    void fitHpvCard(const NuBusFit& f) {
+        hpv_ = std::make_unique<HpvCard>("HPV Display Card", kPdsSlot, f.declarationRom, model_.fastScsi, f.vramSimms);
+        if (f.monitor) hpv_->connectMonitor(*f.monitor);
+        hpv_->onNotBuilt([this](const std::string& what) { stop(what); });
+        hpv_->attachClock(machine_);
+        hpv_->attachInterrupt(pdsIrqLine_);
+        auto rule = [this](const char* name, Address significant, Address base, Address select, Device& device) {
+            DecodeRule r;
+            r.name = name;
+            r.significant = significant;
+            r.match = hpv_->slotBase() | base;
+            r.select = select;
+            r.modes = MapMode::Any;
+            r.device = &device;
+            machine_.decoder().addRule(r);
+        };
+        rule("HPV VRAM", ~Address(HpvCard::kVramWindow - 1) & 0xFFFFFFFF, 0, HpvCard::kVramWindow - 1, hpv_->vram());
+        // the registers and rom, in the slot's upper half
+        rule("HPV card", 0xFF800000, 0x00800000, 0x00FFFFFF, *hpv_);
     }
     // bart's registers, decoded ahead of the unassigned space: that rule goes back last
     void decodeBart(const char* name) {
@@ -266,40 +280,9 @@ public:
     }
     NuBusCardSet& slotCards() { return cards_; }
     // an on-board slot's /NMRQ, slot $B first
-    Signal& nuBusIrqLine(unsigned index) { return *nuBusIrqLine_[index]; }
+    Signal& nuBusIrqLine(unsigned slot) { return *nuBusIrqLine_[slot - kFirstBoardSlot]; }
     bool nuBusAdapterFitted() const { return adapterFitted_; }
     Bart& bart() { return bart_; }
-
-    // --- the speaker: awacs's output c, one call a serial frame ---
-    void onSpeakerFrame(std::function<void(int16_t, int16_t)> sink) {
-        speaker_ = std::move(sink);
-        followLoopThrough();
-    }
-    // the internal cd drive's line out, cabled to awacs's input c (8100 sheet 19, J18)
-    void attachCdAudio(Awacs::AnalogInput cd) {
-        awacs_.attachCdInput(std::move(cd));
-        followLoopThrough();
-    }
-    // a source in the sound input jack (awacs's input b), one level a codec frame; null unplugs
-    void plugSoundInput(std::function<double()> level) {
-        const bool plugged = bool(level);
-        if (plugged)
-            awacs_.attachMicrophoneInput([this, level = std::move(level)](Tick from, Tick) {
-                // the speaker's loopthrough and the adc ask for the same frame
-                if (from != soundInputFrom_ || !soundInputHeld_) {
-                    soundInputFrom_ = from;
-                    soundInputLevel_ = level();
-                    soundInputHeld_ = true;
-                }
-                return Awacs::Analog{soundInputLevel_, soundInputLevel_};
-            });
-        else
-            awacs_.attachMicrophoneInput(nullptr);
-        soundInputHeld_ = false;
-        awacs_.setInputPins(plugged ? kAwacsInputPinsPlugged : kAwacsInputPins);
-        followLoopThrough();
-    }
-    bool soundInputPlugged() const { return awacs_.hasMicrophoneInput(); }
 
     // --- the built-in video's picture ---
     // dram from the hmc's video origin, through ariel's clut (VideoInfoPDM)
@@ -340,185 +323,11 @@ public:
     }
     Swim3& swim3() { return swim3Chip_; }
     FloppyDrive& floppyDrive() { return floppy_; }
-    bool supplyOn() const { return supply_.on(); }
-    bool heldInReset() const { return heldInReset_; }
-
-    // --- what the user does: the adb keyboard and mouse on cuda's adb ---
-    void key(uint8_t transitionCode, bool down) {
-        adbKeyboard_.key(static_cast<uint8_t>(transitionCode >> 1), down);
-    }
-    void moveMouse(int dx, int dy) { adbMouse_.move(dx, dy); }
-    void setMouseButton(bool down) { adbMouse_.setButton(down); }
     // the built-in video's frames, by its vbl
     uint64_t frameCount() const { return amic_.verticalBlanks(); }
-    // cuda's clock and parameter ram, kept by its battery, put back at reset's release
-    void restoreBattery(uint32_t seconds, const uint8_t* pram) {
-        pendingSeconds_ = seconds;
-        hasPendingSeconds_ = true;
-        if (pram) pendingPram_.assign(pram, pram + 256);
-    }
-
-    // something not built yet was reached; the machine stops after the instruction
-    bool stopped() const { return !stopReason_.empty(); }
-    const std::string& stopReason() const { return stopReason_; }
-
-    void powerOn() {
-        resetDevices();
-        heldInReset_ = true;
-        cuda_.reset();
-        cuda_.runOn(machine_.scheduler(), machine_.clock().ticksPerCycle(kCudaClock));
-        cards_.start();
-        keyboardReadyAt_ = machine_.scheduler().now() +
-                           Tick(machine_.clock().masterRate() / 1000u * kBatteryBeforeKeyMs);
-    }
-    // cuda's cold start is long over when the power key is pressed
-    static constexpr unsigned kBatteryBeforeKeyMs = 500;
-
-    // the interrupt switch on the rear (S3): it grounds CudaNmi* while held
-    void interruptSwitch(bool down) { nmiLine_.driveTristate(nmiSwitchDriver_, false, down); }
-
-    void powerKey(bool down) {
-        const Tick now = machine_.scheduler().now();
-        const Tick at = std::max(now, keyboardReadyAt_);
-        if (at == now) {
-            keyboardPowerLine_.driveTristate(keyboardPowerDriver_, false, down);
-            return;
-        }
-        machine_.scheduler().scheduleAfter(at - now, [this, down] {
-            keyboardPowerLine_.driveTristate(keyboardPowerDriver_, false, down);
-        }, "power key");
-    }
-
-    // up to `instructions`, or idle time while reset is held
-    uint64_t run(uint64_t instructions) {
-        Scheduler& s = machine_.scheduler();
-        uint64_t ran = 0;
-        while (ran < instructions && !stopped()) {
-            if (heldInReset_) {
-                s.runUntil(s.now() + idleTicks_);
-                clockRtc();  // the pin runs through reset
-                if (s.now() >= idleBudgetEnd_) break;
-                continue;
-            }
-            if (cpu_.state() != Ppc601::State::Running) break;
-            // a batch runs to the next event; the 601 may trail queued writes
-            batchStart_ = s.now() == schedulerAtFinish_ ? cpuAt_ : s.now();
-            batchCycles_ = cpu_.cycles();
-            machine_.setProcessorActive(true);
-            ran += cpu_.run(instructions - ran, batches_ ? batchLimit() : batchCycles_);
-            machine_.setProcessorActive(false);
-            cpuAt_ = finishInstruction();
-            s.runUntil(cpuAt_);
-            schedulerAtFinish_ = s.now();
-            clockRtc(cpuAt_);
-        }
-        return ran;
-    }
-    // the experimental faster processor: no caches, a clock an instruction, that
-    // clock 1/multiplier of the 601's own; 1 is the 601 as it is
-    void setFasterProcessor(unsigned multiplier) {
-        const unsigned m = std::max(1u, multiplier);
-        if (m == fasterMultiplier_) return;
-        fasterMultiplier_ = m;
-        cpu_.setFaster(m > 1);
-        if (jitChoice_ < 0 && batches_) cpu_.setJit(m > 1 && blocksWanted_);
-        instructionTicks_ = std::max<Tick>(1, machine_.clock().ticksPerCycle(model_.cpuClock) / m);
-    }
-    // the faster processor's translated blocks, on unless the user turns them off
-    void setTranslatedBlocks(bool on) {
-        blocksWanted_ = on;
-        if (jitChoice_ < 0 && batches_) cpu_.setJit(fasterMultiplier_ > 1 && on);
-    }
-    unsigned fasterProcessor() const { return fasterMultiplier_; }
-    // one instruction at a time, and every idle pass run, as an instrument to compare against
-    void setInstructionBatches(bool on) {
-        batches_ = on;
-        cpu_.setIdlePasses(on);
-        cuda_.setRunAhead(on);
-        if (!on) cpu_.setJit(false);
-    }
-    // the rtc edge before which the dec cannot request an exception
-    Tick decrementerHorizon() {
-        const uint64_t edge = rtcEdges_ + cpu_.rtcEdgesBeforeDecrementer();
-        if (edge != horizonEdge_) {
-            const Tick product = Tick(edge) * machine_.clock().masterRate();
-            horizonEdge_ = edge;
-            horizonAt_ = (product + kRtcClock - 1) / kRtcClock;
-        }
-        return horizonAt_;
-    }
-    // a batch's length: past these, one more batch costs nothing
-    static constexpr uint64_t kBatchGapLimit = uint64_t(1) << 62, kBatchCycleLimit = uint64_t(1) << 40;
-    // the 601 clock where the batch must stop
-    uint64_t batchLimit() {
-        const Tick horizon = std::min(machine_.scheduler().nextEventTime(), decrementerHorizon());
-        if (horizon <= batchStart_) return batchCycles_;  // one instruction
-        // in 64 bits when it fits: a 128-bit division costs more than a batch saves
-        const Tick gap = horizon - batchStart_;
-        const uint64_t ticks = uint64_t(instructionTicks_);
-        const uint64_t wait = gap < Tick(kBatchGapLimit) ? (uint64_t(gap) + ticks - 1) / ticks : kBatchCycleLimit;
-        return batchCycles_ + std::min(wait, kBatchCycleLimit);
-    }
-    // an instruction in a batch reached the board: its time, and the rtc, brought to its start
-    void batchSync() {
-        if (cpu_.stepsThisRun() == 0) return;  // the first is already current
-        const Tick start = instructionStart();
-        machine_.scheduler().runUntil(start);
-        clockRtc(start);
-    }
-    Tick instructionStart() const {
-        return batchStart_ + Tick(cpu_.stepCycles() - batchCycles_) * instructionTicks_;
-    }
-    // the just-run instruction's end, stalled for the tenures it waited on
-    Tick finishInstruction() {
-        const Tick start = instructionStart();
-        if (heldUntil_ > start) {
-            const uint64_t ticks = uint64_t(heldUntil_ - start), clock = uint64_t(instructionTicks_);
-            cpu_.stall((ticks + clock - 1) / clock);
-        }
-        heldUntil_ = 0;
-        return start + Tick(cpu_.cycles() - cpu_.stepCycles()) * instructionTicks_;
-    }
-    // the 601's rtc pin, from machine time: the edges by the 601's own time
-    void clockRtc() { clockRtc(machine_.scheduler().now()); }
-    void clockRtc(Tick now) {
-        // edge k at ceil(k * rate / rtc), stepped without division
-        if (now < nextRtcEdgeAt_) return;
-        uint64_t edges = rtcEdges_;
-        unsigned stepped = 0;
-        while (rtcStepQuotient_ != 0 && now >= nextRtcEdgeAt_ && stepped < kRtcEdgesStepped) {
-            ++edges;
-            ++stepped;
-            rtcEdgeRemainder_ += rtcStepRemainder_;
-            rtcEdgeQuotient_ += rtcStepQuotient_;
-            if (rtcEdgeRemainder_ >= kRtcClock) {
-                rtcEdgeRemainder_ -= kRtcClock;
-                ++rtcEdgeQuotient_;
-            }
-            nextRtcEdgeAt_ = rtcEdgeQuotient_ + (rtcEdgeRemainder_ != 0);
-        }
-        // the first call, or a long jump: found by division
-        if (now >= nextRtcEdgeAt_) edges = seekRtcEdge(now);
-        if (edges > rtcEdges_) cpu_.clockRtc(uint32_t(edges - rtcEdges_));
-        rtcEdges_ = edges;
-    }
-    // the edges by `now`, floor(now * rtc / rate), and the next edge's time
-    uint64_t seekRtcEdge(Tick now) {
-        const uint64_t rate = machine_.clock().masterRate();
-        const uint64_t edges = uint64_t(now * kRtcClock / rate);
-        const Tick product = Tick(edges + 1) * rate;
-        rtcEdgeQuotient_ = product / kRtcClock;
-        rtcEdgeRemainder_ = uint64_t(product % kRtcClock);
-        rtcStepQuotient_ = rate / kRtcClock;
-        rtcStepRemainder_ = rate % kRtcClock;
-        nextRtcEdgeAt_ = rtcEdgeQuotient_ + (rtcEdgeRemainder_ != 0);
-        return edges;
-    }
-    // how long run() may wait for cuda to release reset
-    void setIdleBudget(Tick until) { idleBudgetEnd_ = until; }
 
 private:
-    void resetDevices() {
+    void resetDevices() override {
         via1_.reset(true);
         via1_.reset(false);
         amic_.reset();
@@ -541,7 +350,15 @@ private:
         // the pds connector's /Reset is nubus /RESET through the adapter
         bart_.clearRegisters();
         cards_.reset();
+        if (hpv_) hpv_->clearRegisters();
         unassigned_.timing = false;
+    }
+    void startSlots() override { cards_.start(); }
+    Tick soundFrameTicks() override { return amic_.soundFrameTicks(); }
+    bool soundRunning() override { return amic_.soundRunning(); }
+    void nmiChanged(bool high) override { amic_.setSource(Amic::kNmi, !high); }
+    uint8_t cudaBoardPins(unsigned port, uint8_t level) const override {
+        return port == 0 ? uint8_t(level & ~(1u << kCudaPa4)) : level;
     }
 
     void configureClocks() {
@@ -631,57 +448,6 @@ private:
         rule("unassigned space", 0x00000000, 0x00000000, 0xFFFFFFFF, &unassigned_);
     }
 
-    uint8_t cudaPortLevel(unsigned port) const {
-        uint8_t v = 0xFF;
-        auto put = [&](unsigned bit, bool level) {
-            if (!level) v = static_cast<uint8_t>(v & ~(1u << bit));
-        };
-        switch (port) {
-        case 0:
-            put(kCudaAdbIn, adbLine_.level());
-            put(kCudaShutdownEnable, pfwLine_.level());
-            put(kCudaPowerKey, keyboardPowerLine_.level());
-            put(kCudaPa4, false);
-            break;
-        case 1:
-            put(kCudaPowerSense, supply_.on());
-            put(kCudaByteAck, byteAckLine_.level());
-            put(kCudaTip, tipLine_.level());
-            put(kCudaViaClock, shiftClockLine_.level());
-            put(kCudaViaData, shiftDataLine_.level());
-            put(kCudaIicData, iicDataLine_.level());
-            put(kCudaIicClock, iicClockLine_.level());
-            break;
-        case 2:
-            put(kCudaNmi, nmiLine_.level());
-            put(kCudaReset, resetLine_.level());
-            break;
-        }
-        return v;
-    }
-
-    void cudaDriven(unsigned port, uint8_t driven, uint8_t level) {
-        auto out = [&](unsigned bit) { return (driven >> bit) & 1u; };
-        auto high = [&](unsigned bit) { return (level >> bit) & 1u; };
-        switch (port) {
-        case 0:
-            adbLine_.drive(adbDriver_, !(out(kCudaAdbOut) && high(kCudaAdbOut)));
-            pfwLine_.driveTristate(pfwDriver_, high(kCudaShutdownEnable), out(kCudaShutdownEnable));
-            break;
-        case 1:
-            treqLine_.driveTristate(treqDriver_, high(kCudaTreq), out(kCudaTreq));
-            shiftClockLine_.driveTristate(shiftClockDriver_, high(kCudaViaClock), out(kCudaViaClock));
-            shiftDataLine_.driveTristate(shiftDataDriver_, high(kCudaViaData), out(kCudaViaData));
-            iicDataLine_.driveTristate(iicDataDriver_, high(kCudaIicData), out(kCudaIicData));
-            iicClockLine_.driveTristate(iicClockDriver_, high(kCudaIicClock), out(kCudaIicClock));
-            break;
-        case 2:
-            nmiLine_.driveTristate(nmiDriver_, high(kCudaNmi), out(kCudaNmi));
-            resetLine_.driveTristate(resetDriver_, high(kCudaReset), out(kCudaReset));
-            break;
-        }
-    }
-
     void configureWiring() {
         awacs_.setInputPins(kAwacsInputPins);
         amic_.setEmmo(kEmmoLevel);
@@ -703,60 +469,10 @@ private:
                 if (uint8_t* p = dmaBytes(a, Amic::kSoundFrameBytes, "to"))
                     for (unsigned i = 0; i < Amic::kSoundFrameBytes; ++i) p[i] = uint8_t(frame >> (24 - 8 * i));
             });
-        awacs_.onRegisterSent([this] { followLoopThrough(); });
-        Egret::Pins pins;
-        pins.portLevel = [this](unsigned port) { return cudaPortLevel(port); };
-        pins.portDriven = [this](unsigned port, uint8_t driven, uint8_t level) {
-            cudaDriven(port, driven, level);
-        };
-        cuda_.setPins(pins);
-        adbDriver_ = adbLine_.addDriver();
-        adbLine_.drive(adbDriver_, true);
-        treqDriver_ = treqLine_.addDriver();
-        shiftClockDriver_ = shiftClockLine_.addDriver();
-        shiftDataDriver_ = shiftDataLine_.addDriver();
-        // amic pin 13 to cuda pb5, unpulled: keeps its last level (051-0333 sheet 16)
-        shiftDataLine_.setUnterminated();
-        resetDriver_ = resetLine_.addDriver();
-        // CudaNmi*: cuda's pc2 and the switch, the amic's nmi (051-0333 sheet 16)
-        nmiDriver_ = nmiLine_.addDriver();
-        nmiSwitchDriver_ = nmiLine_.addDriver();
-        nmiLine_.driveTristate(nmiDriver_, true, false);
-        nmiLine_.driveTristate(nmiSwitchDriver_, true, false);
-        nmiLine_.observe([this](bool high) { amic_.setSource(Amic::kNmi, !high); });
-        keyboardPowerDriver_ = keyboardPowerLine_.addDriver();
-        keyboardPowerLine_.driveTristate(keyboardPowerDriver_, true, false);
-        pfwDriver_ = pfwLine_.addDriver();
-        pfwLine_.driveTristate(pfwDriver_, true, false);
-        // the pull-up is on main +5 V: SHUTDOWN_ENABLE high only with the supply on
-        pfwLine_.setIdleLevel(supply_.on());
-        supply_.observe([this](bool on) {
-            cuda_.inputChanged();  // its power sense pin
-            pfwLine_.setIdleLevel(on);
-        });
-        // a pin cuda read changing first rewinds its run-ahead
-        for (Signal* line : {&adbLine_, &pfwLine_, &keyboardPowerLine_, &byteAckLine_, &tipLine_,
-                             &shiftClockLine_, &shiftDataLine_, &iicDataLine_, &iicClockLine_, &resetLine_, &nmiLine_})
-            line->observe([this](bool) { cuda_.inputChanged(); });
-        cuda_.setRunAhead(batches_);
-        supply_.attachPowerFailWarning(pfwLine_);
-        adbWire_.addDevice(adbKeyboard_);
-        adbWire_.addDevice(adbMouse_);
-        // cuda's reset line is the 601's HRESET
-        resetLine_.observe([this](bool high) {
-            if (high && heldInReset_) {
-                applyBattery();
-                resetDevices();
-                cpu_.hardReset();
-                heldInReset_ = false;
-            } else if (!high && !heldInReset_) {
-                heldInReset_ = true;
-            }
-        });
+        wireCuda();
 
-        // slot $E's interrupt, as the amic's SLOTIRQ2 (051-0333 sheet 12); on the 6100
-        // it comes through the adapter's bart, which can gate it off; on the 7100 and
-        // 8100 the pds card drives PdsIrq* itself and bart's own slot $E goes nowhere
+        // slot $E's interrupt, as the amic's SLOTIRQ2 (051-0333 sheet 12):
+        // through the 6100's adapter bart, but straight from a 7100's or 8100's pds card
         const auto slotE = [this] {
             const bool gated = !model_.nuBusOnBoard && bart_.slotEInterruptOff();
             amic_.setSlotInterrupt(kAdapterSlot, !pdsIrqLine_.level() && !gated);
@@ -770,17 +486,13 @@ private:
             for (unsigned i = 0; i < kBoardSlots; ++i)
                 nuBusIrqLine_[i]->observe([this, i](bool level) {
                     amic_.setSlotInterrupt(kFirstBoardSlot + i, !level);
-                    if (i == 0) amic_.setEmmo(level);
+                    if (kFirstBoardSlot + i == 0xB) amic_.setEmmo(level);
                 });
         }
 
         // VIA1 port A: modem sync, head select, scc wait/request; released high
         for (unsigned bit = 0; bit < 8; ++bit) via1_.attachPortA(bit, portALinesReleased_);
-        via1_.attachPortB(kTreq, treqLine_);
-        via1_.attachPortB(kByteAck, byteAckLine_);
-        via1_.attachPortB(kTip, tipLine_);
-        via1_.attachCb1(shiftClockLine_);
-        via1_.attachCb2(shiftDataLine_);
+        wireVia1ToCuda();
         // CA1's 60.15 Hz is the amic's own (DN figure 2-2)
         via1_.attachCa1(sixtyHertzLine_);
         tickSixtyHertz();
@@ -914,7 +626,7 @@ private:
             const Termination how = machine_.write(a, bytes, BusData(v));
             return how != Termination::Berr && how != Termination::TransferError;
         };
-        bus.readPage = [this](uint32_t page) { return romReadPage(page); };
+        bus.readPage = [this](uint32_t page) { return romReadPage(page, kRomBase); };
         bus.sectorRead = [this](uint32_t base, bool fetch) { return secondLevelRead(base, fetch); };
         bus.snoopMemory = [this](uint32_t a, unsigned n) { return memoryBytes(a, n); };
         bus.generation = &machine_.decoder().generation();
@@ -930,39 +642,12 @@ private:
             return false;
         };
         cpu_.attachBus(bus);
-        // translated blocks: with the faster processor, unless a developer says otherwise
-        if (const char* jit = developerSetting("HAPPYMAC_PPC_JIT")) {
-            jitChoice_ = jit[0] == '1' ? 1 : 0;
-            cpu_.setJit(jitChoice_ == 1);
-        }
+        chooseTranslation();
     }
 
     // --- the 601's bus tenures ---
     // memory paced by the hmc; devices see the access between TS and TA (601UM 9.3.3)
-public:
-    using Transfer = Ppc601::Bus::Transfer;
-    void timeTransfer(Transfer t, uint32_t a, bool starting) {
-        const bool write = t == Transfer::SingleWrite || t == Transfer::BurstWrite;
-        if (write && starting) waitForWriteQueueEntry();
-        timeTenure(t, a, starting);
-        if (starting) return;
-        if (write) queueWrite(machine_.scheduler().now());
-        else heldUntil_ = machine_.scheduler().now();
-    }
-
-    // --- the 601's write queue (601UM 4.10.1, 7.2.2.2) ---
-    // two entries hold writes; the 601 stalls only when both are full
-    static constexpr unsigned kWriteQueueEntries = 2;
-    void waitForWriteQueueEntry() {
-        const Tick at = std::max(instructionStart(), heldUntil_);
-        const Tick free = *std::min_element(writeQueueDone_.begin(), writeQueueDone_.end());
-        if (free > at) heldUntil_ = free;
-    }
-    void queueWrite(Tick done) {
-        *std::min_element(writeQueueDone_.begin(), writeQueueDone_.end()) = done;
-    }
-
-    void timeTenure(Transfer t, uint32_t a, bool starting) {
+    void timeTenure(Transfer t, uint32_t a, bool starting) override {
         Scheduler& s = machine_.scheduler();
         const Tick bus = busTicks();
         if (t == Transfer::AddressOnly) {
@@ -1001,6 +686,9 @@ public:
         if ((a & 0xF0000000u) == kRomBase || a >= kRomAlias) {
             if (starting && !write) clocks = lookup + hmc_.romFirstClocks() + laterBeats * hmc_.romBeatClocks();
             else if (starting) clocks = kTransferClocks;
+        } else if (hpv_ && a >> 24 == (hpv_->slotBase() >> 24)) {
+            if (!starting) return;
+            clocks = hpv_->firstClocks(a, write) + laterBeats * hpv_->beatClocks(a, write);
         } else {
             clocks = 1;  // transfer start before the device's cycle; acknowledge after
         }
@@ -1008,6 +696,7 @@ public:
     }
     static constexpr unsigned kBurstBeats = 4, kTransferClocks = 2;
 
+public:
     // --- the l2 cache on the bus (PDM ERS A.1 4.3-4.5) ---
     // a burst read the l2 tests: allocated on a miss; a stale hit's bytes are the cache's
     const uint8_t* secondLevelRead(uint32_t base, bool fetch) {
@@ -1040,9 +729,6 @@ public:
 
 private:
     Tick motherboardBankReady_ = 0, simmBankReady_ = 0;
-    std::array<Tick, kWriteQueueEntries> writeQueueDone_{};  // when each entry's tenure ends
-    Tick heldUntil_ = 0;                                      // the instruction waits on the bus to here
-    Tick cpuAt_ = 0, schedulerAtFinish_ = 0;                  // the 601's own time, and the board's then
     Tick nextRefresh_ = 0;
 
     // refreshes due before a dram transaction (PDM ERS A.1 3.3)
@@ -1080,27 +766,6 @@ private:
         simmBankReady_ = std::max(simmBankReady_, end);
     }
 
-    // rom pages the 601 may read directly; none while watched
-    const uint8_t* romReadPage(uint32_t page) {
-        constexpr Address kPageBits = 0xFFF;
-        const AddressDecoder& d = machine_.decoder();
-        if (page < kRomBase || machine_.observed() || machine_.translating() || d.overlayExitArmed())
-            return nullptr;
-        for (const DecodeRule& r : d.rules()) {
-            if (r.acknowledgeOnly || !(r.modes & d.mode())) continue;
-            const Address high = r.significant & ~kPageBits;
-            if ((page & high) != (r.match & high)) continue;
-            // the first rule that could claim any of the page must take all of it, linearly
-            if (r.device != &romDevice_ || (r.significant & kPageBits) || (r.select & kPageBits) != kPageBits ||
-                r.portBytes != 0 || r.termination != Termination::Dtack)
-                return nullptr;
-            const Address offset = r.deviceAddress(page);
-            if (offset + kPageBits + 1 > romDevice_.size()) return nullptr;
-            return romDevice_.data() + offset;
-        }
-        return nullptr;
-    }
-
     // CA1's 60.15 Hz: 704 x 370 clocks of C16M
     static constexpr Hertz kSixtyHertzClock = kIoClock / 2;
     static constexpr unsigned kSixtyHertzPulseCycles = 704;
@@ -1113,119 +778,6 @@ private:
         machine_.scheduler().scheduleAfter(pulse * kSixtyHertzPulsesPerPeriod, [this] { tickSixtyHertz(); },
                                            "60.15 Hz");
     }
-
-    // cuda's seconds count at $AB-$AE and its parameter ram, as the 840av's cuda
-    void applyBattery() {
-        if (hasPendingSeconds_) {
-            for (unsigned i = 0; i < 4; ++i)
-                cuda_.poke(uint16_t(0xAB + i), uint8_t(pendingSeconds_ >> (24 - 8 * i)));
-            hasPendingSeconds_ = false;
-        }
-        for (size_t i = 0; i < pendingPram_.size(); ++i)
-            cuda_.setParameterRam(unsigned(i), pendingPram_[i]);
-        pendingPram_.clear();
-    }
-
-    void stop(const std::string& what) {
-        if (stopReason_.empty()) stopReason_ = what + " is not built";
-    }
-
-    // a part reached before it is built: the machine stops, never a guess
-    struct NotBuilt : Device {
-        PowerMacintosh6100& mac;
-        std::string name_;
-        NotBuilt(PowerMacintosh6100& m, std::string n) : mac(m), name_(std::move(n)) {}
-        const std::string& name() const override { return name_; }
-        // not memory: an instrument's read is refused, never a stop
-        bool isIo() const override { return true; }
-        void access(BusCycle& c, Address a) override {
-            if (c.kind == AccessKind::InterruptAck) return;
-            char where[96];
-            std::snprintf(where, sizeof where, " ($%08X, a %s of %u byte%s)", unsigned(c.address),
-                          c.kind == AccessKind::Write ? "write" : "read", c.size,
-                          c.size == 1 ? "" : "s");
-            (void)a;
-            mac.stop(name_ + where);
-            if (c.kind == AccessKind::Write) c.completeWrite();
-            else c.completeRead(0);
-        }
-    };
-
-    // a curio part's byte registers, every stride up to span
-    struct ByteRegisterWindow : Device {
-        PowerMacintosh6100& mac;
-        Device& part;
-        std::string name_;
-        Address span, stride;
-        ByteRegisterWindow(PowerMacintosh6100& m, Device& p, std::string n, Address sp, Address st)
-            : mac(m), part(p), name_(std::move(n)), span(sp), stride(st) {}
-        const std::string& name() const override { return name_; }
-        bool isIo() const override { return true; }
-        void access(BusCycle& c, Address a) override {
-            if (c.kind == AccessKind::InterruptAck) return;
-            if (c.size == 1 && a <= span && a % stride == 0) {
-                part.access(c, a);
-                return;
-            }
-            char where[128];
-            std::snprintf(where, sizeof where, "%s offset $%04X ($%08X, a %s of %u byte%s)", name_.c_str(),
-                          unsigned(a), unsigned(c.address), c.kind == AccessKind::Write ? "write" : "read",
-                          c.size, c.size == 1 ? "" : "s");
-            mac.stop(where);
-            if (c.kind == AccessKind::Write) c.completeWrite();
-            else c.completeRead(0);
-        }
-    };
-
-    // an undecoded address: the amic's TEA after 40 us (DN "Memory Management")
-    struct AddressErrorTimeout : Device {
-        Machine& machine;
-        Tick limit;
-        Tick started = 0;
-        bool timing = false;
-        std::string name_ = "unassigned space (AMIC timeout)";
-        AddressErrorTimeout(Machine& m, Tick t) : machine(m), limit(t) {}
-        const std::string& name() const override { return name_; }
-        void access(BusCycle& c, Address) override {
-            if (c.kind == AccessKind::InterruptAck) return;
-            const Tick now = machine.scheduler().now();
-            if (!timing) {
-                timing = true;
-                started = now;
-            }
-            if (now - started < limit) return;  // held: time passes, other parts run
-            timing = false;
-            c.termination = Termination::TransferError;
-        }
-    };
-
-    // a wide read of a byte register repeats it per lane (PDM ERS 4.1.1)
-    struct CpuIdRegister : Device {
-        std::string name_ = "CPU ID";
-        uint32_t value = 0;
-        const std::string& name() const override { return name_; }
-        void access(BusCycle& c, Address a) override {
-            if (c.kind == AccessKind::InterruptAck) return;
-            if (c.kind == AccessKind::Write) { c.completeWrite(); return; }
-            const uint64_t byte = (value >> (8u * (3u - (a & 3u)))) & 0xFFu;
-            uint64_t smeared = 0;
-            for (unsigned i = 0; i < c.size && i < 8; ++i) smeared = smeared << 8 | byte;
-            c.completeRead(BusData(smeared));
-        }
-    };
-
-    // an empty chip select: writes vanish, reads float to ones
-    struct EmptyByteSelect : Device {
-        std::string name_;
-        explicit EmptyByteSelect(std::string n) : name_(std::move(n)) {}
-        const std::string& name() const override { return name_; }
-        bool isIo() const override { return true; }
-        void access(BusCycle& c, Address) override {
-            if (c.kind == AccessKind::InterruptAck) return;
-            if (c.kind == AccessKind::Write) c.completeWrite();
-            else c.completeRead(BusData(~uint64_t(0) >> (64u - 8u * std::min(c.size, 8u))));
-        }
-    };
 
     // the hmc's dram decode: soldered bank, then simms at SIZE's boundary; on the
     // 7100 and 8100 MEMFIX steers the hmc's RASA/RASB to one socket pair by
@@ -1377,15 +929,11 @@ private:
     }
 
     const Model& model_;
-    RomImage rom_;
-    Machine machine_;
-    Rom romDevice_;
     Ram ram_{"RAM (logic board)", kSolderedRamBytes};
     // each pair's front and back: RASA and RASB through MEMFIX's RAS1A-RAS4B
     static constexpr unsigned kMaxSimmPairs = 4;
     std::unique_ptr<Ram> simmBank_[2 * kMaxSimmPairs];
     CpuIdRegister cpuId_;
-    std::string stopReason_;
     Amic amic_{[this](const std::string& what) { stop(what); }};
     Hmc hmc_{[this](const std::string& what) { stop(what); }};
     L2Cache l2_;
@@ -1399,25 +947,6 @@ private:
     // 32 registers 16 bytes apart (PDMMaceEqu.a)
     Mace mace_{"MACE (Curio)"};
     ByteRegisterWindow maceWindow_{*this, mace_, "MACE (Curio)", 0x1F0, 0x10};
-    // u6's address prom, bit-reversed, xor $ff (PDMMaceEnet.a); bytes 8-31 read 0
-    static constexpr unsigned kEthernetPromBytes = 32;
-    static constexpr Address kEthernetPromSpan = kEthernetPromBytes * 0x10;
-    static constexpr std::array<uint8_t, 6> kStationAddress = {0x08, 0x00, 0x07, 0x00, 0x00, 0x01};
-    static std::vector<uint8_t> ethernetPromImage(const std::array<uint8_t, 6>& station) {
-        auto reverse = [](uint8_t b) {
-            uint8_t r = 0;
-            for (unsigned i = 0; i < 8; ++i) r = uint8_t((r << 1) | ((b >> i) & 1u));
-            return r;
-        };
-        std::array<uint8_t, kEthernetPromBytes> prom{};
-        uint8_t sum = 0;
-        for (unsigned i = 0; i < 6; ++i) sum ^= (prom[i] = reverse(station[i]));
-        prom[7] = uint8_t(0xFF ^ sum);
-        std::vector<uint8_t> image(kEthernetPromSpan);
-        for (unsigned k = 0; k < image.size(); ++k) image[k] = prom[k >> 4];
-        return image;
-    }
-    Rom ethernetProm_{"Ethernet address PROM", ethernetPromImage(kStationAddress)};
     Signal& sccInterrupt_ = machine_.addSignal("SCC interrupt", Combine::WiredOr);
     ScsiBus scsiBus_;
     // registers 16 bytes apart (SCSIEqu53c96.a); CLK is 20MhzClk
@@ -1484,35 +1013,6 @@ private:
     // in the amic's channel order: transmit a, receive a, transmit b, receive b
     Signal* sccRequest_[Amic::kSccChannels] = {&sccTransmitRequestA_, &sccReceiveRequestA_, &sccTransmitRequest_,
                                                &sccReceiveRequestB_};
-    Awacs awacs_{[this](const std::string& what) { stop(what); }};
-    std::function<void(int16_t, int16_t)> speaker_;
-    Tick lastSpeakerFrame_ = 0;
-    // the sound input jack's level for the frame from soundInputFrom_
-    Tick soundInputFrom_ = 0;
-    double soundInputLevel_ = 0;
-    bool soundInputHeld_ = false;
-    Scheduler::Handle idleFrame_ = 0;
-    void speakerFrame(uint32_t dac) {
-        const Tick now = machine_.scheduler().now();
-        const Awacs::Frame f = awacs_.speakerFrame(dac, lastSpeakerFrame_, now);
-        lastSpeakerFrame_ = now;
-        // one speaker, its amplifier fed both channels summed (8100 schematic sheet 19)
-        const auto mono = int16_t((int(f.left) + int(f.right)) / 2);
-        if (speaker_) speaker_(mono, mono);
-    }
-    // between dma frames the codec still plays the looped input
-    void followLoopThrough() {
-        if (idleFrame_ || !speaker_ || !awacs_.loopsThrough() || (!awacs_.hasCdInput() && !awacs_.hasMicrophoneInput()))
-            return;
-        const Tick period = amic_.soundFrameTicks();
-        if (period == 0) return;
-        idleFrame_ = machine_.scheduler().scheduleAfter(period, [this] {
-            idleFrame_ = 0;
-            if (!awacs_.loopsThrough()) return;
-            if (!amic_.soundRunning()) speakerFrame(0);
-            followLoopThrough();
-        }, "AWACS frame");
-    }
     // one manual-inject superdrive with one /ENBL (DN table 3-7); enable2 reaches nothing
     FloppyDrive floppy_{"internal floppy drive", true, true, true};
     FloppyDrive noSecondFloppy_{"no second floppy drive", false, true};
@@ -1526,8 +1026,9 @@ private:
     // four byte registers (HardwarePrivateEqu.a)
     ByteRegisterWindow vdac_{*this, ariel_, "Ariel II", Ariel::kKey, 1};
     NotBuilt io_{*this, "an I/O address the decoder table does not name"};
-    AddressErrorTimeout unassigned_{machine_, 0};  // its limit set with the clocks
+    AddressErrorTimeout unassigned_{machine_, 0, "unassigned space (AMIC timeout)"};  // its limit set with the clocks
     size_t unassignedRule_ = 0;
+    std::unique_ptr<HpvCard> hpv_;
     // the nubus adapter card: bart, and slot $E's /NMRQ on the pds connector's PdsIrq*
     Bart bart_{[this](const std::string& what) { stop(what); }};
     NuBusCardSet cards_;
@@ -1535,64 +1036,13 @@ private:
     Signal& pdsIrqLine_ = machine_.addSignal("PdsIrq*", Combine::WiredAnd, true);
     bool slotsFitted_ = false;
     // slots $B-$D's /NMRQ: NuBusIrq<0>-<2>* (051-0333 sheet 22)
-    Signal* nuBusIrqLine_[kBoardSlots] = {&machine_.addSignal("NuBusIrq<0>*", Combine::WiredAnd, true),
+    Signal* nuBusIrqLine_[kBoardSlots] = {&machine_.addSignal("NuBusIrqA*", Combine::WiredAnd, true),
+                                          &machine_.addSignal("NuBusIrq<0>*", Combine::WiredAnd, true),
                                           &machine_.addSignal("NuBusIrq<1>*", Combine::WiredAnd, true),
                                           &machine_.addSignal("NuBusIrq<2>*", Combine::WiredAnd, true)};
-    Via via1_{"VIA1", machine_, kViaClock, 9};
-    Egret cuda_;
-    Signal& iicDataLine_ = machine_.addSignal("IIC_Data", Combine::WiredAnd, true);
-    int iicDataDriver_ = iicDataLine_.addDriver();
-    Signal& iicClockLine_ = machine_.addSignal("IIC_Clk", Combine::WiredAnd, true);
-    int iicClockDriver_ = iicClockLine_.addDriver();
-    AdbKeyboard adbKeyboard_;
-    AdbMouse adbMouse_;
-    Signal& adbLine_ = machine_.addSignal("ADB", Combine::WiredAnd, true);
-    int adbDriver_ = 0;
-    AdbWire adbWire_{machine_, adbLine_};
-    Signal& treqLine_ = machine_.addSignal("TREQ*", Combine::WiredAnd, true);
-    int treqDriver_ = 0;
-    Signal& byteAckLine_ = machine_.addSignal("BYTEACK*", Combine::Exclusive, true);
-    Signal& tipLine_ = machine_.addSignal("TIP*", Combine::Exclusive, true);
-    Signal& shiftClockLine_ = machine_.addSignal("VIA_CLK", Combine::WiredAnd, true);
-    int shiftClockDriver_ = 0;
-    Signal& shiftDataLine_ = machine_.addSignal("VIA_DATA", Combine::WiredAnd, true);
-    int shiftDataDriver_ = 0;
-    Signal& resetLine_ = machine_.addSignal("Reset*", Combine::WiredAnd, true);
-    int resetDriver_ = 0;
-    Signal& nmiLine_ = machine_.addSignal("CudaNmi*", Combine::WiredAnd, true);
-    int nmiDriver_ = 0, nmiSwitchDriver_ = 0;
-    Signal& keyboardPowerLine_ = machine_.addSignal("PwrOn*", Combine::WiredAnd, true);
-    int keyboardPowerDriver_ = 0;
-    Tick keyboardReadyAt_ = 0;
-    uint32_t pendingSeconds_ = 0;
-    bool hasPendingSeconds_ = false;
-    std::vector<uint8_t> pendingPram_;
     Signal& portALinesReleased_ = machine_.addSignal("VIA1 port A (released)", Combine::WiredAnd, true);
     Signal& sixtyHertzLine_ = machine_.addSignal("60.15 Hz", Combine::Exclusive, true);
     int sixtyHertzDriver_ = sixtyHertzLine_.addDriver();
-    Signal& pfwLine_ = machine_.addSignal("SHUTDOWN_ENABLE", Combine::Exclusive, true);
-    int pfwDriver_ = 0;
-    PowerSupply supply_{machine_, false};
-    Ppc601 cpu_;
-    bool heldInReset_ = true;
-    Tick instructionTicks_ = 1, idleTicks_ = 1;
-    unsigned fasterMultiplier_ = 1;
-    int jitChoice_ = -1;  // a developer's HAPPYMAC_PPC_JIT (0 or 1), or -1: the faster processor's
-    bool blocksWanted_ = true;
-    uint64_t rtcEdges_ = 0;
-    // the batch running: its start in machine time and in the 601's clocks
-    Tick batchStart_ = 0;
-    uint64_t batchCycles_ = 0;
-    bool batches_ = true;
-    uint64_t horizonEdge_ = ~uint64_t(0);
-    Tick horizonAt_ = 0;
-    Tick nextRtcEdgeAt_ = 0;
-    // edge k + 1 at ceil(k * rate / rtc), as quotient and remainder; the step per edge
-    Tick rtcEdgeQuotient_ = 0;
-    uint64_t rtcEdgeRemainder_ = 0, rtcStepQuotient_ = 0, rtcStepRemainder_ = 0;
-    // past this many edges in one call the next is found by division
-    static constexpr unsigned kRtcEdgesStepped = 64;
-    Tick idleBudgetEnd_ = ~Tick(0);
 };
 
 }  // namespace happymac

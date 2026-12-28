@@ -59,7 +59,8 @@ public:
             c.termination = Termination::Dtack;
             return;
         }
-        const uint32_t v = registers_[at / 4];
+        const uint32_t v = at == 0 ? (registers_[0] & ~fixedMask_) | fixedBits_
+                                   : registers_[at / 4];
         if (hook_) hook_(at, false, v);
         c.completeRead(static_cast<BusData>(v));
     }
@@ -68,12 +69,18 @@ public:
     // the board's reaction to a write (not an instrument)
     void onWrite(std::function<void(unsigned offset)> f) { written_ = std::move(f); }
     uint32_t registerAt(unsigned offset) const { return registers_[(offset & (kBlockBytes - 1u)) / 4]; }
+    // bits of the first register the chip drives itself
+    void fixFirstRegister(uint32_t mask, uint32_t bits) {
+        fixedMask_ = mask;
+        fixedBits_ = bits & mask;
+    }
     // a register the board loads itself
     void load(unsigned offset, uint32_t v) { registers_[(offset & (kBlockBytes - 1u)) / 4] = v; }
 
 private:
     std::string name_;
     std::array<uint32_t, kBlockBytes / 4> registers_{};
+    uint32_t fixedMask_ = 0, fixedBits_ = 0;
     AccessHook hook_;
     std::function<void(unsigned)> written_;
 };
@@ -177,6 +184,13 @@ public:
     static constexpr uint8_t kBatmanVersion = 0xB0;
     // the 53C96's DACK window, as the quadra 700's
     static constexpr Address kScsiDack = 0x100;
+    // the iosb's pseudo-dma cycle: 3 clocks to 25 MHz, 4 at 33, 5 at 40 (apple's
+    // equates; the dafb ii ers gives 3 to 5 for the same 53c96 interface)
+    static constexpr Hertz kThreeClockPdmaUpTo = 25'000'000;
+    static constexpr Hertz kFourClockPdmaUpTo = 33'333'334;
+    static constexpr unsigned pseudoDmaClocks(Hertz bus) {
+        return bus <= kThreeClockPdmaUpTo ? 3u : bus <= kFourClockPdmaUpTo ? 4u : 5u;
+    }
     static constexpr Address kSoundBase = 0x50014000;
     static constexpr Address kAdbBase = 0x50016000;
     static constexpr Address kIosbBase = 0x50018000;
@@ -241,6 +255,9 @@ public:
     static constexpr unsigned kBanks = 10;
     static constexpr unsigned kBankRegister = 0x04;
     static constexpr unsigned kTopRegister = 0x2C;
+    // register 0: interleave enables in bits 4-0, the chip's version in bits 11-9
+    static constexpr uint32_t kMemcVersionMask = 0xE00;
+    static constexpr uint32_t kMemcVersion1 = 0x200;
     static constexpr size_t kBankUnit = 4u * 1024u * 1024u;
     static constexpr unsigned kRamUnits = 256;  // $00000000-$3FFFFFFF in 4 MB units
     // 4 or 16 MB banks; 72-pin simms of 4 to 32 MB
@@ -276,6 +293,8 @@ public:
         memc_.onWrite([this](unsigned offset) {
             if (offset >= kBankRegister && offset <= kTopRegister) rebuildRamMap();
         });
+        // the rom interleaves equal bank pairs on a version above 0 (Centris DN, "interleaved access")
+        memc_.fixFirstRegister(kMemcVersionMask, kMemcVersion1);
         rebuildRamMap();
         cpuId_.value = kCpuId;
         configureClocks();
@@ -440,13 +459,9 @@ private:
         return unsigned((uint64_t(cpuClock_) * kIoBusAccessNanoseconds + 999'999'999u) /
                         1'000'000'000u);
     }
-    // the iosb's pseudo-dma cycle: 3 clocks to 25 MHz, 4 at 33 (apple's equates;
-    // the dafb ii ers gives 3 to 5 for the same 53c96 interface)
-    static constexpr Hertz kThreeClockPdmaUpTo = 25'000'000;
-    unsigned pseudoDmaClocks() const { return cpuClock_ <= kThreeClockPdmaUpTo ? 3u : 4u; }
     void configureWaitStates() {
         const unsigned ioWaits = ioBusAccessClocks() - kMc68040BusClocks;
-        const unsigned dackWaits = pseudoDmaClocks() - kMc68040BusClocks;
+        const unsigned dackWaits = pseudoDmaClocks(cpuClock_) - kMc68040BusClocks;
         machine_.setWaitStates([this, ioWaits, dackWaits](const BusCycle& cycle) -> unsigned {
             const Address a = cycle.address;
             if ((a & 0xFC000000u) != kBlockIo) return 0u;
@@ -778,6 +793,13 @@ private:
         explicit RamDecode(MacintoshCentris& m) : mac(m) {}
         const std::string& name() const override { return name_; }
         bool isMemory() const override { return true; }  // Device::isMemory
+        uint8_t* lineAt(Address a, bool write) override {
+            const unsigned unit = unsigned(a / kBankUnit);
+            const int bank = mac.unitBank_[unit];
+            if (bank < 0) return nullptr;
+            Ram& r = *mac.banks_[unsigned(bank)];
+            return r.lineAt(Address((mac.unitOffset_[unit] + a % kBankUnit) % r.size()), write);
+        }
         void access(BusCycle& c, Address a) override {
             const unsigned unit = unsigned(a / kBankUnit);
             const int bank = mac.unitBank_[unit];

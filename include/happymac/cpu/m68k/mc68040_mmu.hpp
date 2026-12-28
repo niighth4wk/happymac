@@ -140,14 +140,15 @@ public:
     }
 
     // --- the processor's fetch memo ---
-    // unchanged while no register, atc entry or instruction memo page has
-    // changed: a translate then answers as it last did
-    struct InstructionStamp {
-        uint64_t generation = ~uint64_t(0);
-        uint64_t memoWrites = 0;
-        bool operator==(const InstructionStamp&) const = default;
-    };
-    InstructionStamp instructionStamp() const { return {generation_, imemoWrites_}; }
+    // a page's memo by its number, new each time one is written: while it holds,
+    // a translate answers as it last did
+    uint64_t instructionPage(Address logical) const {
+        return imemo_[(logical >> pageShift()) & (kMemoPages - 1u)].number;
+    }
+    bool instructionPageHolds(Address logical, uint64_t number) const {
+        const Memo& memo = imemo_[(logical >> pageShift()) & (kMemoPages - 1u)];
+        return memo.number == number && memo.generation == generation_;
+    }
     // a read of `logical` that the instruction memo answers, and whether it
     // steps the atc's counter as it does
     bool instructionMemo(Address logical, bool supervisor, bool& throughAtc) const {
@@ -255,6 +256,7 @@ private:
     // nothing that decides it (registers, atc entries) has changed
     struct Memo {
         uint64_t generation = ~uint64_t(0);
+        uint64_t number = 0;
         uint32_t logicalPage = 0;
         uint32_t physicalPage = 0;
         bool supervisor = false;
@@ -265,8 +267,13 @@ private:
     };
     Translation translateUncached(Address logical, bool supervisor,
                                   Access access, Unit unit);
-    // recent pages per unit, by the page's low bits; one atc change clears all
-    static constexpr unsigned kMemoPages = 16;
+    // recent pages per unit, by the page's low bits; an atc entry made or
+    // replaced clears its own, every other change clears all
+    static constexpr unsigned kMemoPages = 64;
+    void forgetPage(const Atc& atc, uint32_t page) {
+        Memo& memo = (&atc == &iatc_ ? imemo_ : dmemo_)[page & (kMemoPages - 1u)];
+        if (memo.logicalPage == page) memo.generation = ~uint64_t(0);
+    }
     Memo& memoFor(Unit unit, uint32_t page) {
         return (unit == Unit::Instruction ? imemo_ : dmemo_)[page & (kMemoPages - 1u)];
     }
@@ -280,8 +287,7 @@ private:
     Atc datc_;
     unsigned searchCycles_ = 0;
     unsigned long long tableSearches_ = 0;
-    // instruction memo pages written, for the processor's fetch memo
-    uint64_t imemoWrites_ = 0;
+    uint64_t memosWritten_ = 0;
 };
 
 }  // namespace happymac

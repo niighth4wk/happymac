@@ -304,6 +304,14 @@ bool ScsiCdRom::ejectByButton() {
     return true;
 }
 
+void ScsiCdRom::ejectByHand() {
+    if (!mediumPresent_) return;
+    // only an unlock or a reset ends the prevention
+    const bool prevented = removalPrevented_;
+    removeMedium();
+    removalPrevented_ = prevented;
+}
+
 void ScsiCdRom::reset() {
     ScsiDisk::reset();
     // reset restores mode parameters; the disc stays
@@ -440,7 +448,8 @@ void ScsiCdRom::execute(ScsiBus& bus) {
 
         case kInquiry: {
             transfer_.assign(36, 0);
-            transfer_[0] = 0x05;              // CD-ROM device
+            // a CD-ROM device, one logical unit: no other is there (SCSI-2 8.2.5.1)
+            transfer_[0] = addressedUnit() == 0 ? 0x05 : 0x7F;
             transfer_[1] = 0x80;              // removable medium
             transfer_[2] = 0x02;              // SCSI-2 (the drive is
             transfer_[3] = 0x02;              //   synchronous, Table A-1)

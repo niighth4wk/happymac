@@ -210,10 +210,8 @@ public:
     // else in blocks allocated afresh (hfs)
     bool rewriteFork(uint32_t id, Fork fork, const std::vector<uint8_t>& bytes, std::string* why = nullptr);
 
-    // structures checked against each other; empty when consistent.
-    // lost blocks (marked used, owned by nothing) outlive every later mount,
-    // so a disk a machine once stopped on keeps them; a caller says whether
-    // they count
+    // structures checked against each other; empty when consistent
+    // lost blocks count only when asked for: they outlive every mount
     enum class LostBlocks { Problem, Allowed };
     std::vector<std::string> verify(LostBlocks lost = LostBlocks::Problem) const;
 

@@ -69,24 +69,6 @@ unsigned sizeCode(unsigned bytes) {
 
 // --- data cache ---
 
-M68000::Cache040::Line* M68000::findLine(Cache040& cache, Address physical) {
-    // set from bits 9-4; tag bits 31-10 (UM 4.1)
-    const unsigned set = (physical >> 4) & (Cache040::kSets - 1u);
-    const uint32_t tag = physical >> 10;
-    // a line is in one way at most, so the set's last hit answers exactly
-    auto& ways = cache.sets[set];
-    Cache040::Line& last = ways[cache.hint[set]];
-    if (last.valid && last.tag == tag) return &last;
-    for (unsigned w = 0; w < Cache040::kWays; ++w) {
-        Cache040::Line& l = ways[w];
-        if (l.valid && l.tag == tag) {
-            cache.hint[set] = uint8_t(w);
-            return &l;
-        }
-    }
-    return nullptr;
-}
-
 M68000::Cache040::Line& M68000::victimLine(Cache040& cache, Address physical) {
     // first invalid line, else the counter's (UM 4.1)
     const unsigned set = (physical >> 4) & (Cache040::kSets - 1u);
@@ -105,6 +87,14 @@ bool M68000::pushLine(Cache040::Line& line, unsigned set) {
     unsigned dirtyCount = 0;
     for (bool d : line.dirty) dirtyCount += d ? 1u : 0u;
     ++pushes040_;
+    unsigned longs = 0xFu;
+    if (dirtyCount == 1u)
+        longs = (line.dirty[0] ? 1u : 0u) | (line.dirty[1] ? 2u : 0u) | (line.dirty[2] ? 4u : 0u) |
+                (line.dirty[3] ? 8u : 0u);
+    if (machine_.writeLine(base, line.data, longs)) {
+        line.dirty.fill(false);
+        return true;
+    }
     for (unsigned i = 0; i < 4; ++i) {
         if (dirtyCount == 1u && !line.dirty[i]) continue;
         if (isFault(machine_.write(base + 4u * i, 4, line.data[i]))) {
@@ -125,6 +115,7 @@ bool M68000::readLine040(Address physical, std::array<uint32_t, 4>& data,
     const unsigned first = (physical >> 2) & 3u;
     failedAt = 4;
     inhibited = machine_.cacheInhibitIn(base);
+    if (machine_.readLine(base, data)) return true;
     for (unsigned n = 0; n < 4; ++n) {
         const unsigned i = (first + n) & 3u;
         Termination how{};
@@ -320,7 +311,6 @@ void M68000::snoopWrite040(Address physical, unsigned bytes, uint32_t value,
     for (;;) {
         if (Cache040::Line* l = findLine(icache40_, a)) {
             l->valid = false;
-            ++icacheGeneration040_;
         }
         if (Cache040::Line* l = findLine(dcache40_, a)) {
             if (invalidate || !l->isDirty()) {
@@ -481,38 +471,33 @@ void M68000::write040(Address a, unsigned bytes, uint32_t value,
     }
 }
 
+// a line found before: translate's memo hit and findLine's, done again
+bool M68000::fetchKnown040(Address a) {
+    FetchLine040& remembered = fetchLines040_[(a >> 4) & (kFetchLines040 - 1u)];
+    const Cache040::Line& line = icache40_.sets[remembered.set][remembered.way];
+    if (!remembered.valid || remembered.logicalLine != (a & kLineMask) ||
+        remembered.supervisor != supervisor() || remembered.cacr != effectiveCacr() ||
+        !line.valid || line.tag != remembered.tag ||
+        !mmu040_->instructionPageHolds(a, remembered.page))
+        return false;
+    if (remembered.throughAtc) mmu040_->stepInstructionAtc();
+    icache40_.counter = (icache40_.counter + 1u) & 3u;
+    icache40_.hint[remembered.set] = remembered.way;
+    ++icacheHits_;
+    halfLine040_.hold(a & ~Address(7), remembered.supervisor, &line.data[(a >> 2) & 2u]);
+    return true;
+}
+
 uint16_t M68000::fetch040(Address a) {
     fetchFault040_ = false;
     const bool supervisorFetch = supervisor();
     const Address half = a & ~Address(7);
-    const unsigned word = (a >> 1) & 3u;
-    if (halfLine040_.valid && halfLine040_.logical == half &&
-        halfLine040_.supervisor == supervisorFetch)
-        return halfLine040_.words[word];
+    if ((halfLine040_.valid && halfLine040_.logical == half && halfLine040_.supervisor == supervisorFetch) ||
+        fetchKnown040(a))
+        return halfLine040_.word(a);
 
-    // a line found before: translate's memo hit and findLine's, done again
     FetchLine040& remembered = fetchLines040_[(a >> 4) & (kFetchLines040 - 1u)];
     const uint32_t cacr = effectiveCacr();
-    if (remembered.valid && remembered.logicalLine == (a & kLineMask) &&
-        remembered.supervisor == supervisorFetch && remembered.cacr == cacr &&
-        remembered.icacheGeneration == icacheGeneration040_ &&
-        remembered.mmu == mmu040_->instructionStamp()) {
-        if (remembered.throughAtc) mmu040_->stepInstructionAtc();
-        icache40_.counter = (icache40_.counter + 1u) & 3u;
-        icache40_.hint[remembered.set] = remembered.way;
-        ++icacheHits_;
-        const uint32_t* words = icache40_.sets[remembered.set][remembered.way].data.data();
-        const unsigned halfIndex = (a >> 3) & 1u;
-        halfLine040_.valid = true;
-        halfLine040_.logical = half;
-        halfLine040_.supervisor = supervisorFetch;
-        const uint32_t hi = words[halfIndex * 2u];
-        const uint32_t lo = words[halfIndex * 2u + 1u];
-        halfLine040_.words = {static_cast<uint16_t>(hi >> 16), static_cast<uint16_t>(hi),
-                              static_cast<uint16_t>(lo >> 16), static_cast<uint16_t>(lo)};
-        return halfLine040_.words[word];
-    }
-
     const Mc68040Mmu::Translation t = mmu040_->translate(
         half, supervisorFetch, Mc68040Mmu::Access::Read,
         Mc68040Mmu::Unit::Instruction);
@@ -547,8 +532,8 @@ uint16_t M68000::fetch040(Address a) {
                 remembered.way = uint8_t(l - icache40_.sets[set].data());
                 remembered.logicalLine = a & kLineMask;
                 remembered.cacr = cacr;
-                remembered.icacheGeneration = icacheGeneration040_;
-                remembered.mmu = mmu040_->instructionStamp();
+                remembered.tag = l->tag;
+                remembered.page = mmu040_->instructionPage(a);
             }
         } else {
             ++icacheMisses_;
@@ -569,7 +554,6 @@ uint16_t M68000::fetch040(Address a) {
                 }
             } else if (!inhibited) {
                 Cache040::Line& victim = victimLine(icache40_, t.physical);
-                ++icacheGeneration040_;
                 victim.tag = t.physical >> 10;
                 victim.valid = true;
                 victim.data = data;
@@ -593,16 +577,8 @@ uint16_t M68000::fetch040(Address a) {
             }
         }
     }
-    halfLine040_.valid = true;
-    halfLine040_.logical = half;
-    halfLine040_.supervisor = supervisorFetch;
-    const uint32_t hi = words[halfIndex * 2u];
-    const uint32_t lo = words[halfIndex * 2u + 1u];
-    halfLine040_.words = {static_cast<uint16_t>(hi >> 16),
-                          static_cast<uint16_t>(hi),
-                          static_cast<uint16_t>(lo >> 16),
-                          static_cast<uint16_t>(lo)};
-    return halfLine040_.words[word];
+    halfLine040_.hold(half, supervisorFetch, words + halfIndex * 2u);
+    return halfLine040_.word(a);
 }
 
 // --- instructions ---
@@ -829,7 +805,6 @@ unsigned M68000::executeCacheInstruction040(uint16_t opcode) {
     if ((caches & 1u) != 0u && !walk(dcache40_, true)) return 0;
     if ((caches & 2u) != 0u) {
         walk(icache40_, false);
-        ++icacheGeneration040_;
         // CPUSHA flushes the pipeline too (UM 4.5)
         halfLine040_.valid = false;
         jumpTo(s_.pc);
@@ -950,7 +925,7 @@ unsigned M68000::executeMove16(uint16_t opcode) {
         s_.a[incrementDestination] += 16u;
 
     if (writeFaulted) {
-        // a MOVE16 write fault is posted (8.4.6.7)
+        // a bus error on the write is posted, a page fault restarts (8.4.6.7)
         writeFaultPending040_ = true;
         writeFaultAtc040_ = wt.fault;
         faultedWrite040_ = {true, destination, 0, 16, fc, 1};
@@ -1014,16 +989,18 @@ unsigned M68000::stackAccessError040() {
     // format $7, thirty words (UM 8.4.6)
     // read or prefetch fault: rerun; posted write: the next pc
     const bool posted = writeFaultPending040_;
+    // a MOVE16 whose write page faults is restarted (8.4.6.7 case 5, table 8-6 note e)
+    const bool restarted = posted && writeFaultAtc040_ && faultedWrite040_.transferType == 1u;
     uint32_t pc = s_.pc;
     uint16_t savedSr = s_.sr;
-    if (!posted) {
+    if (!posted || restarted) {
         pc = preInstruction_.pc;
         savedSr = preInstruction_.sr;
         s_.d = preInstruction_.d;
         s_.a = preInstruction_.a;
         s_.sr = savedSr;
     }
-    const bool pendingTrace = posted && s_.tracingThisInstruction;
+    const bool pendingTrace = posted && !restarted && s_.tracingThisInstruction;
     const Address traced = s_.instructionStart;
 
     const WriteBack040 faulted = faultedWrite040_;

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -54,6 +55,27 @@ public:
     /// Returns internal processor (bus) cycles.
     unsigned step();
 
+    // for a chip that has asked pendingInterrupt itself and found none:
+    // step(), without asking again
+    unsigned stepUninterrupted() {
+        if (halted_ || waiting_ || stopped_) return 1;
+        const uint16_t at = r_.pc;
+        const unsigned cycles = execute(fetch());
+        if (halted_) haltAddress_ = at;
+        ++instructions_;
+        return cycles;
+    }
+    bool interruptible() const { return !flag(kI) && !halted_; }
+
+    // plain memory the core may reach without the bus: from and to on 64-byte
+    // lines; the chip's registers never
+    void setMemory(uint32_t from, uint32_t to, uint8_t* bytes, bool writable) {
+        for (uint32_t a = from; a < to; a += kLine) {
+            readable_[a / kLine] = bytes + (a - from);
+            writable_[a / kLine] = writable ? bytes + (a - from) : nullptr;
+        }
+    }
+
     Registers& registers() { return r_; }
     const Registers& registers() const { return r_; }
 
@@ -92,6 +114,24 @@ public:
     /// The operand address the next step() will write, or -1 when it writes
     /// none (stack pushes are not counted). Reads only the instruction's bytes.
     int nextOperandWrite();
+    // its operand in memory, -1 for none, and what it does with it
+    struct Operand {
+        int address = -1;
+        bool reads = false, writes = false;
+    };
+    Operand nextOperand() {
+        if (halted_ || waiting_ || stopped_) return {};
+        if (!flag(kI) && bus_.pendingInterrupt()) return {};   // pushes only
+        return operandOfNext();
+    }
+    // the same, once no interrupt is known to come first
+    Operand operandOfNext() {
+        if (halted_ || waiting_ || stopped_) return {};
+        const uint8_t op = read(r_.pc);
+        const uint8_t use = operandUse_[op];
+        if (!use) return {};
+        return {operandAddress(op), (use & kOperandRead) != 0, (use & kOperandWritten) != 0};
+    }
 
     bool hooked() const { return bool(hook_); }
 
@@ -114,8 +154,31 @@ public:
                                    const std::function<uint8_t(uint16_t)>& read);
 
 private:
-    uint8_t read(uint16_t a) { return bus_.read(a); }
-    void write(uint16_t a, uint8_t v) { bus_.write(a, v); }
+    static constexpr uint32_t kLine = 64;
+    uint8_t read(uint16_t a) {
+        const uint8_t* line = readable_[a / kLine];
+        return line ? line[a % kLine] : bus_.read(a);
+    }
+    void write(uint16_t a, uint8_t v) {
+        if (uint8_t* line = writable_[a / kLine]) line[a % kLine] = v;
+        else bus_.write(a, v);
+    }
+    // an opcode's accesses to its operand, as accessCycles gives them
+    static constexpr uint8_t kOperandRead = 1, kOperandWritten = 2;
+    static const std::array<uint8_t, 256> operandUse_;
+    // the effective addresses as execute() forms them
+    int operandAddress(uint8_t op) {
+        auto byte = [&](unsigned k) { return unsigned(read(static_cast<uint16_t>(r_.pc + k))); };
+        auto word = [&] { return (byte(1) << 8) | byte(2); };
+        switch (op >> 4) {
+        case 0x0: case 0x1: case 0x3: case 0xB: return int(byte(1));            // bit, RMW, direct
+        case 0x6: case 0xE: return int(static_cast<uint16_t>(r_.x + byte(1)));  // IX1
+        case 0x7: case 0xF: return int(r_.x);                                   // IX
+        case 0xC: return int(word());                                           // EXT
+        case 0xD: return int(static_cast<uint16_t>(word() + r_.x));             // IX2
+        default: return -1;
+        }
+    }
     uint8_t fetch() { return read(r_.pc++); }
     uint16_t fetch16() {
         const uint8_t hi = fetch();                 // high byte first
@@ -125,16 +188,21 @@ private:
     /// low bits count, so the stack wraps within its range. The floor is a
     /// power-of-two-aligned block ending at $FF in both parts cited.
     void push(uint8_t v) {
-        const uint8_t floor = bus_.stackFloor();
+        const uint8_t floor = stackFloor();
         const uint8_t mask = static_cast<uint8_t>(~floor);
         write(static_cast<uint16_t>(floor | (r_.sp & mask)), v);
         r_.sp = static_cast<uint8_t>(floor | ((r_.sp - 1) & mask));
     }
     uint8_t pull() {
-        const uint8_t floor = bus_.stackFloor();
+        const uint8_t floor = stackFloor();
         const uint8_t mask = static_cast<uint8_t>(~floor);
         r_.sp = static_cast<uint8_t>(floor | ((r_.sp + 1) & mask));
         return read(static_cast<uint16_t>(floor | (r_.sp & mask)));
+    }
+    // the part's own, asked once
+    uint8_t stackFloor() {
+        if (!stackFloor_) stackFloor_ = bus_.stackFloor();
+        return stackFloor_;
     }
     uint16_t vectorAt(uint16_t a) {
         return static_cast<uint16_t>((read(a) << 8) | read(uint16_t(a + 1)));
@@ -166,6 +234,9 @@ private:
     uint16_t haltAddress_ = 0;
     unsigned long long instructions_ = 0;
     std::function<void(uint16_t)> hook_;
+    uint8_t stackFloor_ = 0;
+    std::array<const uint8_t*, 0x10000 / kLine> readable_{};
+    std::array<uint8_t*, 0x10000 / kLine> writable_{};
 };
 
 }  // namespace happymac

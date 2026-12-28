@@ -54,34 +54,19 @@ void Ppc601::idleImage(std::vector<uint8_t>& buffer) const {
     append(utlbReplace_);
     // the pipeline, relative to its clock
     const Timing& t = timing_;
-    const uint64_t low = floorOf(t.ie, t.next);
-    auto relative = [&](uint64_t clock) { append(int64_t(clock - t.clock)); };
-    auto late = [&](uint64_t clock) { append(int64_t(std::max(clock, low) - t.clock)); };
-    relative(t.ie);
-    relative(t.next);
     // the faster processor's settled clocks are all at the floor, and stay there
     append(uint8_t(fasterSettled()));
     if (fasterSettled()) {
-        const uint8_t kinds[] = {uint8_t(t.kind), uint8_t(t.before)};
-        append(kinds);
+        append(int64_t(t.ie - t.clock));
+        append(int64_t(t.next - t.clock));
         buffer.resize(append.at);
         return;
     }
-    for (uint64_t c : {t.iwa, t.lastBe, t.unresolved, t.fpu, t.fpscr, t.id1, t.id2, t.id3}) late(c);
-    for (uint64_t c : t.gpr) late(c);
-    for (uint64_t c : t.fpr) late(c);
-    for (uint64_t c : t.crForBranch) late(c);
-    for (uint64_t c : t.crForIu) late(c);
-    for (uint64_t c : t.fpDone) late(c);
-    const uint8_t kinds[] = {uint8_t(t.fpNext), uint8_t(t.kind), uint8_t(t.before), uint8_t(t.linked),
-                             uint8_t(t.backward), t.branchForm, t.bo, t.bi};
-    append(kinds);
+    append(pipe_);  // the pipeline, by its number
     buffer.resize(append.at);
 }
 
-// the faster processor moves only clock, ie and next (and the branch unit's fields not at
-// all): a pipeline clock once at or below the floor stays below it, so a settled pipeline
-// is settled until the exact 601 runs again
+// the faster processor moves only clock, ie and next: a settled pipeline stays settled
 bool Ppc601::fasterSettled() const {
     if (!faster_) return false;
     if (fasterSettled_) return true;
@@ -111,6 +96,7 @@ void Ppc601::idleBegin() {
     idle_.tlbWrites = tlbWrites_;
     idle_.cacheWritten = false;
     idle_.counter = false;
+    if (!faster_) findPipe();
     idleImage(idle_.image);
     idleNewPass();
 }
@@ -163,7 +149,7 @@ void Ppc601::idleRunBegins() {
 void Ppc601::idleLook(uint64_t count, uint64_t untilCycles) {
     const unsigned ran = idle_.stride;
     idle_.countdown = idle_.stride = 1;
-    if (trace_ || exceptionTrace_) {  // an instrument sees every instruction
+    if (hooked() || exceptionTrace_) {  // an instrument sees every instruction
         idleGiveUp();
         return;
     }
@@ -203,6 +189,7 @@ void Ppc601::idleLook(uint64_t count, uint64_t untilCycles) {
         if (idle_.passSteps > 1) idle_.countdown = idle_.stride = unsigned(idle_.passSteps);
         return;
     }
+    if (!faster_) findPipe();
     idleImage(idle_.scratch);
     const bool same = idle_.scratch == idle_.image && !idle_.cacheWritten && idle_.cacheChanges == cacheChanges_ &&
                       idle_.tlbWrites == tlbWrites_ && idle_.writes == 0;
@@ -362,11 +349,10 @@ uint32_t Ppc601::imageGpr(unsigned r) const {
     return v;
 }
 
-// n passes like the proven one: every clock the pipeline still waits on moves n passes on
-void Ppc601::idleRepeat(uint64_t n) {
+// the faster processor's pipeline clocks, moved on
+void Ppc601::idleShiftTiming(uint64_t by) {
     Timing& t = timing_;
     const uint64_t low = floorOf(t.ie, t.next);
-    const uint64_t by = n * idle_.passClocks;
     auto shift = [&](uint64_t& c) {
         if (c > low) c += by;
     };
@@ -382,19 +368,32 @@ void Ppc601::idleRepeat(uint64_t n) {
     for (uint64_t& c : t.fpDone) shift(c);
 shifted:
     t.clock += by;
+}
+
+// n passes like the proven one: every clock the pipeline still waits on moves n passes on
+void Ppc601::idleRepeat(uint64_t n) {
+    if (!faster_) {
+        // the same state n passes on: only the clock moves
+        findPipe();
+        timing_.clock += n * idle_.passClocks;
+        timingStale_ = true;
+    } else {
+        idleShiftTiming(n * idle_.passClocks);
+    }
     if (idle_.counter) {
         // the word, held modified in the cache, and its registers, n steps on (mod 2^32)
         const uint32_t add = uint32_t(n) * idle_.counterStep;
         for (unsigned r = 0; r < 32; ++r)
             if (idle_.counterRegisters >> r & 1u) r_[r] += add;
         uint8_t* p = idleWord(idle_.counterAt);
+        sectorStamps_.fill(0);
         notePageWrite(idle_.counterAt);
         const uint32_t v = readWord(p) + add;
         for (unsigned i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * (3 - i)));
     }
     instructions_ += n * idle_.passInstructions;
     stepsThisRun_ += n * idle_.passSteps;
-    stepClock_ = t.clock;
+    stepClock_ = timing_.clock;
     idle_.repeated += n * idle_.passSteps;
 }
 

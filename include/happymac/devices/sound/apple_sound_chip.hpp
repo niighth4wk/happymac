@@ -207,9 +207,8 @@ public:
     unsigned long long sampleCount() const { return samples_ + silentDue(); }
 
     // --- silence given out late ---
-    // stopped and steady, every sample is the same level: no event is run
-    // for each, and they are given out at the next access or catchUp. off
-    // for a listener that reads the time of each (a cd bay's mixer)
+    // stopped and steady, samples are given out at the next access or catchUp
+    // off for a listener that times each (a cd bay's mixer)
     void setLateSilence(bool on) {
         catchUp();
         lateSilence_ = on;

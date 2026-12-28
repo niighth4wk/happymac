@@ -105,7 +105,7 @@ public:
         v->addWidget(title);
         int offered = 0;
         for (const ModelListing& m : kModelListings)
-            if (m.offered) ++offered;
+            if (m.offered && !listedAsAnotherSpeed(m.kind)) ++offered;
         v->addWidget(new QLabel(
             QString("HappyMac currently emulates %1 machines (and growing!)").arg(offered), this));
 
@@ -208,22 +208,29 @@ private:
         }
     };
 
-    enum Role { kCategoryRole = Qt::UserRole + 1, kPowerPcRole };
+    enum Role { kCategoryRole = Qt::UserRole + 1, kPowerPcRole, kListedRole };
 
     void fillModels(const QString& current) {
         const QIcon m68k = familyIcon(false), ppc = familyIcon(true);
         for (const ModelListing& m : kModelListings) {
             if (!m.offered) continue;
             const MachineProfile& p = happymac::profileFor(m.kind);
+            // a model's speeds share a row; its settings choose among them
+            if (listedAsAnotherSpeed(m.kind)) continue;
+            const SpeedFamily* family = speedFamily(m.kind);
             auto* row = new Row(list_);
-            row->setText(0, QString::fromLatin1(p.name));
+            row->setText(0, QString::fromLatin1(family ? family->name : p.name));
             row->setText(1, QString::fromLatin1(m.year));
             row->setText(2, QString::fromLatin1(p.processor));
             row->setIcon(0, isPowerPc(p) ? ppc : m68k);
             row->setData(0, Qt::UserRole, QString::fromLatin1(p.id));
             row->setData(0, kCategoryRole, QString::fromLatin1(m.category));
             row->setData(0, kPowerPcRole, isPowerPc(p));
-            if (current == QString::fromLatin1(p.id)) list_->setCurrentItem(row);
+            if (sameModelLine(current, QString::fromLatin1(p.id))) {
+                row->setData(0, Qt::UserRole, current);
+                list_->setCurrentItem(row);
+            }
+            row->setData(0, kListedRole, row->data(0, Qt::UserRole));
         }
         list_->sortItems(1, Qt::AscendingOrder);
     }
@@ -276,9 +283,23 @@ private:
             // every word somewhere in the name, year, processor or line
             const QString haystack = QStringList{row->text(0), row->text(1), row->text(2),
                                                  row->data(0, kCategoryRole).toString()}.join(' ');
-            for (const QString& word : words)
-                if (!haystack.contains(word, Qt::CaseInsensitive)) show = false;
-            row->setHidden(!show);
+            const auto matches = [&words](const QString& text) {
+                for (const QString& word : words)
+                    if (!text.contains(word, Qt::CaseInsensitive)) return false;
+                return true;
+            };
+            bool found = matches(haystack);
+            row->setData(0, Qt::UserRole, row->data(0, kListedRole));
+            // one speed's own name ("8100/110") finds the model at that speed
+            if (const SpeedFamily* family = speedFamily(row->data(0, kListedRole).toString()); family && !found)
+                for (const SpeedFamily::Speed& s : family->speeds) {
+                    const MachineProfile& p = happymac::profileFor(s.kind);
+                    if (!matches(QString::fromLatin1(p.name) + " " + haystack)) continue;
+                    row->setData(0, Qt::UserRole, QString::fromLatin1(p.id));
+                    found = true;
+                    break;
+                }
+            row->setHidden(!show || !found);
         }
         // the choice follows the search when it was filtered away
         QTreeWidgetItem* current = list_->currentItem();

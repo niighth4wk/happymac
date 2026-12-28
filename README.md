@@ -65,6 +65,10 @@ Sound on Linux goes through ALSA, which PulseAudio and PipeWire desktops route t
 
 Adding `-DHAPPYMAC_RUNNER=ON` to the first `cmake` command also builds `happymac-run`, an optional, headless diagnostic runner for development and debugging.
 
+**Building a profile-guided build:**
+
+A profile-guided build allows you to build a faster version of the emulator by training the compiler on which parts of the code run the most for the best optimizations. If you want the best results when it comes to performance, you can follow a guide on how to do a profile-guided build [here](https://github.com/niighth4wk/happymac/blob/main/docs/pgo-build.md).
+
 ## Transparency and usage of AI
 
 Especially with today's generation, telling apart whether the code you see here is human-made or AI-generated could be quite difficult. Therefore it would make sense to mention that most of the code related to this project was co-developed with **Claude Opus 5.5**.

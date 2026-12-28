@@ -1,6 +1,6 @@
 # HappyMac Machine Status
 
-As of the time writing this file, HappyMac currently emulates 64 Motorola 68k machines and 7 PPC machines. The following is the status for each one:
+As of the time writing this file, HappyMac currently emulates 64 Motorola 68k machines and 31 PPC machines, and 68 PPC machines if we count each speed configuration. The following is the status for each one:
 
 | Status | Meaning |
 |--------|---------|
@@ -12,7 +12,7 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 # Motorola 68k machines
 
 > [!WARNING]
-> *Machines with a 68040 processor may run slower and are not optimized for low-end PCs just yet. Speeding up the 68040 core is ongoing work.
+> *Machines with a 68040 processor need a faster PC than the other 68k machines, and may run slower than the real ones on a low-end PC.
 
 ## Compact Macintosh
 
@@ -41,8 +41,8 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Macintosh IIci | Complete | |
 | Macintosh IIsi | Complete | |
 | Macintosh IIfx | Usable | Two of the ROM's own start-up tests fail (although the machine starts anyway), and some of its I/O processors' registers are not modelled. |
-| Macintosh IIvx | Complete | VGA monitors are not offered. |
-| Macintosh IIvi | Complete | VGA monitors are not offered. |
+| Macintosh IIvx | Complete | |
+| Macintosh IIvi | Complete | |
 
 ## Macintosh LC family
 
@@ -64,7 +64,7 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 |---------|--------|-------|
 | Macintosh Centris 610 | Complete\* | |
 | Macintosh Centris 650 | Complete\* | |
-| Macintosh Centris 660AV | Usable\* | No video input, sound input or GeoPort, and its NuBus slot is not available. |
+| Macintosh Centris 660AV | Usable\* | No video input, sound input or GeoPort. |
 
 ## Macintosh Quadra family
 
@@ -76,7 +76,7 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Macintosh Quadra 650 | Complete\* | |
 | Macintosh Quadra 700 | Complete\* | On the 12-inch RGB monitor, black and white (one bit) is not shown correctly. |
 | Macintosh Quadra 800 | Complete\* | |
-| Macintosh Quadra 840AV | Usable\* | No video input, sound input or GeoPort, and its NuBus slots are not available. |
+| Macintosh Quadra 840AV | Usable\* | No video input, sound input or GeoPort. |
 
 ## Macintosh Performa family
 
@@ -89,7 +89,7 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Machine | Status | Notes |
 |---------|--------|-------|
 | Macintosh Portable | Complete | |
-| Macintosh PowerBook 100 | Usable | SCSI disk mode and the internal modem are not available, and the battery gauge reads its charge only approximately. |
+| Macintosh PowerBook 100 | Usable | The internal modem is not available, and the battery gauge reads its charge only approximately. |
 | Macintosh PowerBook 140 | Complete | The internal modem slot is empty. |
 | Macintosh PowerBook 145 | Complete | The internal modem slot is empty. |
 | Macintosh PowerBook 145B | Complete | The internal modem slot is empty. |
@@ -105,7 +105,7 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Machine | Status | Notes |
 |---------|--------|-------|
 | Macintosh TV | Usable | The TV portion of it (TV Tuner, video input, remote control, CD-ROM sound) are not available. |
-| Twiggy | Usable | 1983 Macintosh Prototype. Newer 400K disks may not work. 
+| Twiggy | Usable | 1983 Macintosh Prototype. Newer 400K disks may not work. |
 
 ## Experimental
 
@@ -120,27 +120,91 @@ As of the time writing this file, HappyMac currently emulates 64 Motorola 68k ma
 | Macintosh PowerBook Duo 280\* | Experimental | As the Duo 210. |
 | Macintosh PowerBook Duo 280c\* | Experimental | As the Duo 210. |
 | Macintosh PowerBook 150 | Experimental | The Power Manager's 512-byte mask ROM is made up by the emulator. Apple's is not available. |
-| Macintosh PowerBook 190\* | Experimental | Its Power Manager runs the PowerBook 5300's program, as its own ROM sends it. The chip's mask ROM is the emulators own. No PC Card slots. |
-| Macintosh PowerBook 190cs\* | Experimental | As the PowerBook 190. ||
+| Macintosh PowerBook 190\* | Experimental | Its Power Manager runs the PowerBook 5300's program, as its own ROM sends it. The chip's mask ROM is the emulator's own. PC Card slots take a CompactFlash card (a disk image) or an SRAM card. |
+| Macintosh PowerBook 190cs\* | Experimental | As the PowerBook 190. |
 
 # PowerPC machines
 
 > [!NOTE]
-> The PowerPC core is still young, and it mimics its real hardware closely, caches included, so the PowerPC machines are currently slow and only available in development builds. You can use the experimental "faster processor" option, together with the JIT, to make them faster.
+> The PowerPC cores mimic the real hardware closely, caches included. On a relatively new PC, most of these machines keep up with how real machines perform. The fastest models may fall behind in busy programs. If a machine is slow, leave "Run the machine with JIT" on, and try the experimental "Estimate the processor's timing" (PowerPC 603, 604 and G3) or the "faster processor" option. These machines are only available in development builds.
 
 > [!WARNING]
 > The experimental "faster processor" setting is not perfect. It may unintentionally break certain functions/checks that require the machine to run at its ordinary speed. Use this feature only when required.
 
-## Power Macintosh family
+## Power Macintosh 4000 series
 
 | Machine | Status | Notes |
 |---------|--------|-------|
-| Power Macintosh 6100 | Usable | Runs slower than the real machine. The video expansion (HPV) card, the AV card and the DOS card are not available. |
-| Power Macintosh 6100/66 | Usable | As the 6100. |
-| Power Macintosh 7100 | Usable | Runs slower than the real machine. The AV card is not available. |
-| Power Macintosh 7100/80 | Usable | As the 7100. |
-| Power Macintosh 8100 | Usable | As the 7100. |
-| Power Macintosh 8100/100 | Usable | As the 7100. |
-| Power Macintosh 8100/110 | Usable | As the 7100. |
+| Power Macintosh 4400 (200) | Usable | No video acceleration. |
 
-*Last Updated 12/22/2026*
+## Power Macintosh 5000 series
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 5200 (75) | Usable | The video-in and TV cards are not available. |
+| Power Macintosh 5260 (100/120) | Usable | As the 5200. The L2 cache is always fitted. |
+| Power Macintosh 5400 (100/120) | Usable | Only the Ethernet card is available for the communication slot. The video input, TV tuner and SRS surround sound are not available. |
+| Power Macintosh 5500 (225/250) | Usable | 3D acceleration at thousands and millions of colours. No television tuner or video input. |
+
+## Power Macintosh 6000 series
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 6100 (60/66) | Usable | The video expansion (HPV) card, the AV card and the DOS card are not available. |
+| Power Macintosh 6200 (75) | Usable | The video-in and TV cards are not available. |
+| Power Macintosh 6400 (180/200) | Usable | Only the Ethernet card is available for the communication slot. The video input, TV tuner and SRS surround sound are not available. |
+| Power Macintosh 6500 (225/250/275/300) | Usable | 3D acceleration at thousands and millions of colours. No television tuner or video input. |
+
+## Power Macintosh 7000 series
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 7100 (66/80) | Usable | The AV card is not available. |
+| Power Macintosh 7200 (75/90) | Usable | Of the PCI cards, only Apple's Mach64 graphics card is available. |
+| Power Macintosh 7300 (166/180/200) | Usable | May run slower than the real machine in busy programs. |
+| Power Macintosh 7500 (100) | Usable | The video input takes a picture, a movie (without its sound) or a camera, and on Linux, a picture only. |
+| Power Macintosh 7600 (120/132/200) | Usable | As the 7500. The 200 MHz model may run slower than the real machine in busy programs. |
+
+## Power Macintosh 8000 series
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 8100 (80/100/110) | Usable | The AV card is not available. |
+| Power Macintosh 8500 (120/132/150/180) | Usable | The video input takes a picture, a movie (without its sound) or a camera, and on Linux, a picture only. The television output needs 4 MB of video RAM. The 180 MHz model may run slower than the real machine in busy programs. |
+| Power Macintosh 8600 (200/250/300) | Usable | The video input and television output are as the 8500's. May run slower than the real machine in busy programs. On the 250 and 300 MHz models, the speed of the inline cache is an estimate. |
+
+## Power Macintosh 9000 series
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh 9500 (120/132/150/200) | Usable | Needs a PCI graphics card's ROM. Only Apple's Mach64 graphics card is available. |
+| Power Macintosh 9600 (200/300/350) | Usable | As the 9500. The two-processor 9600/200MP is not available. On the 300 and 350 MHz models, the speed of the inline cache is an estimate. |
+
+## Power Macintosh G3 family
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Power Macintosh G3 (233/266/300/333) | Usable | Runs slower than the real machine in busy programs. You may enable the experimental "Estimate the processor's timing" to increase speed. 3D acceleration at thousands and millions of colours. The audio/video card takes a picture, a movie (without its sound) or a camera (on Linux, a picture only), and has no television output. |
+| Power Macintosh G3 All-in-one (233/266) | Usable | As the G3. |
+
+## Workgroup Server family
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| Workgroup Server 9150 (80/120) | Usable | The key switch is always on. |
+
+## Experimental
+
+| Machine | Status | Notes |
+|---------|--------|-------|
+| PowerBook 5300 (100) | Experimental | Its Power Manager runs the program in the machine's own ROM. PC Card slots take a CompactFlash card (a disk image) or an SRAM card. |
+| PowerBook 5300cs (100) | Experimental | As the 5300. |
+| PowerBook 5300c (100) | Experimental | As the 5300. |
+| PowerBook 5300ce (117) | Experimental | As the 5300. |
+| PowerBook 1400cs (117/133/166) | Experimental | As the 5300. The expansion bay takes the CD-ROM drive module. |
+| PowerBook 1400c (117/133/166) | Experimental | As the 1400cs. |
+| PowerBook 3400c (180/200/240) | Experimental | PC Card slots take a CompactFlash card (a disk image) or an SRAM card and other PC Cards are not available. The Ethernet and modem card is available although the modem has no telephone line. An external monitor connected while it runs is used after the next sleep or restart. |
+| PowerBook G3 ("Kanga") | Experimental | As the 3400c, and slower than the real machine in busy programs, as the Power Macintosh G3. |
+| PowerBook Duo 2300c (100) | Experimental | As the 5300. The Duo Dock is available without its NuBus slots. |
+
+*Last Updated 12/28/2026*

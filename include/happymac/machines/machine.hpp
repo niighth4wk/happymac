@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
 #include <functional>
 #include <memory>
 #include <string>
@@ -187,10 +189,7 @@ public:
             if (cycle.finished()) {
                 if (processorActive_ && decoder_.lastAccessIo()) lastIoAccess_ = scheduler_.now();
                 if (waitStates_ && !waited) pendingWaitStates_ += waitStates_(cycle);
-                // only a read of plain storage that ended normally, or a
-                // device's steady read (ended by /VPA too: idle passes run only
-                // on a 68040, whose boards give it a fixed wait), leaves
-                // everything as it was; a register not declared either may not
+                // only plain storage or a steady register leaves everything as it was
                 const bool ended = cycle.termination == Termination::Dtack ||
                                    (cycle.steady && cycle.termination == Termination::Vpa);
                 if (cycle.kind != AccessKind::Read ||
@@ -225,6 +224,25 @@ public:
         }
     }
 
+    // a processor's burst to plain storage, its four cycles at once; false,
+    // with nothing changed, when they must be run one by one
+    bool readLine(Address base, std::array<uint32_t, 4>& data) {
+        const uint8_t* const line = lineAt(base, false);
+        if (!line) return false;
+        for (unsigned i = 0; i < 4; ++i) data[i] = uint32_t(readBigEndian(line + 4u * i, 4));
+        return true;
+    }
+    // `longs`: which of the four are written, a bit each
+    bool writeLine(Address base, const std::array<uint32_t, 4>& data, unsigned longs = 0xFu) {
+        const unsigned cycles = unsigned(std::popcount(longs));
+        uint8_t* const line = lineAt(base, true, cycles);
+        if (!line) return false;
+        for (unsigned i = 0; i < 4; ++i)
+            if (longs & (1u << i)) writeBigEndian(line + 4u * i, 4, data[i]);
+        effects_ += cycles;
+        return true;
+    }
+
     // CIIN, the 68030's cache inhibit input, by physical address (MC68030UM 6.1)
     void setCacheInhibitIn(std::function<bool(Address)> f) {
         cacheInhibitIn_ = std::move(f);
@@ -255,6 +273,27 @@ public:
     }
 
 private:
+    // the storage behind a burst, with its cycles' wait states passed
+    uint8_t* lineAt(Address base, bool write, unsigned cycles = 4) {
+        if (translate_ || accessObserver_) return nullptr;
+        Tick waits = 0;
+        if (waitStates_) {
+            // the board's waits are by region, so a line's cycles have the same
+            BusCycle c;
+            c.address = base;
+            c.size = 4;
+            c.kind = write ? AccessKind::Write : AccessKind::Read;
+            waits = waitStates_(c);
+            if (waits && !(waitsWhereTheyFall_ && processorActive_)) return nullptr;
+        }
+        const Tick until = scheduler_.now() + cycles * waits * busClockTicks_;
+        // an event among the waits belongs between the cycles
+        if (waits && scheduler_.nextEventTime() <= until) return nullptr;
+        uint8_t* const line = decoder_.lineAt(base, write);
+        if (line && waits) scheduler_.runUntil(until);
+        return line;
+    }
+
     std::string name_;
     Scheduler scheduler_;
     MasterClock clock_;

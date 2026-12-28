@@ -49,4 +49,14 @@ std::FILE* openFile(const std::string& path, const char* mode) { return std::fop
 std::filesystem::path filePath(const std::string& path) { return std::filesystem::path(path); }
 #endif
 
+int64_t fileLength(std::FILE* f) {
+#ifdef _WIN32
+    const int64_t length = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
+#else
+    const int64_t length = fseeko(f, 0, SEEK_END) == 0 ? int64_t(ftello(f)) : -1;
+#endif
+    std::rewind(f);
+    return length;
+}
+
 }  // namespace happymac

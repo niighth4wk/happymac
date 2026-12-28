@@ -714,7 +714,7 @@ Tick NewAge::revolutionTicks() const {
     const FloppyDrive* d = drive(unit_);
     const unsigned centiRpm = d ? d->centiRpm() : 0;
     if (centiRpm == 0) return milliseconds(1000);
-    return Tick(uint64_t(masterRate()) * 60u * 100u / centiRpm);
+    return Tick(masterRate()) * 60u * 100u / centiRpm;
 }
 
 // take every nibble or byte the head passed

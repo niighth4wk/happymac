@@ -123,6 +123,8 @@ public:
 
     // eject button; refused while removal is prevented
     bool ejectByButton();
+    // the emergency release: a locked drive does not stop it (Sony CDU-541, PREVENT/ALLOW)
+    void ejectByHand();
 
     bool hasMedium() const { return mediumPresent_; }
     const std::string& mediumPath() const { return mediumPath_; }

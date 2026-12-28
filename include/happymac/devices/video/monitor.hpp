@@ -54,6 +54,8 @@ inline constexpr Monitor kMonitorTwoPage{"Apple Two-Page (1152 x 870)", 0b011, f
 inline constexpr Monitor kMonitor21InchRgb{"Apple 21\" RGB (1152 x 870)", 0b000, false, false, false, 1152, 870};
 inline constexpr Monitor kMonitor16InchRgb{"Apple 16\" RGB (832 x 624)", 0b111, false, true, false, 832, 624};
 inline constexpr Monitor kMonitor19InchRgb{"Apple 19\" RGB (1024 x 768)", 0b111, true, false, false, 1024, 768};
+// a vga monitor whose adapter grounds line 2: the vasp has no extended sense, and its rom takes code 3
+inline constexpr Monitor kMonitorVgaIIvx{"VGA (640 x 480)", 0b011, false, false, false, 640, 480};
 inline constexpr Monitor kMonitorVga{"VGA (640 x 480)", 0b111, false, false, true, 640, 480};
 // broadcast encoders, extended codes $14 and $00 (Designing PCI Cards and Drivers ch. 13)
 // ntsc: lines 1 and 2 tied, line 0 pulls both
@@ -61,6 +63,16 @@ inline constexpr Monitor kMonitorNtsc{"NTSC (640 x 480)", 0b111, false, false, t
                                       false, 0b110};
 // pal: all three lines tied
 inline constexpr Monitor kMonitorPal{"PAL (768 x 576)", 0b111, true, true, true, 768, 576};
+// the 15-inch multiple scan: 110, lines 1 and 2 tied (Power Macintosh 9500 DN table 2-3)
+inline constexpr Monitor kMonitorMultipleScan15{"Apple Multiple Scan 15 (640 x 480 to 832 x 624)", 0b110, false, false, true,
+                                                640, 480};
+// the 17-inch: 110, line 2 driven low pulls line 1 low (the same table; Power Macintosh G3 DN table 3-5)
+inline constexpr Monitor kMonitorMultipleScan17{"Apple Multiple Scan 17 (640 x 480 to 1024 x 768)", 0b110, false, false, false,
+                                                640, 480, false, 0, 0, 0b010};
+// the g3 all-in-one's own display, not on the sense lines: with nothing in the
+// video port the driver takes the display's own list of modes (rom 79D68D63's ATY FCode)
+inline constexpr Monitor kMonitorG3AllInOne{"Built-in 15\" display (640 x 480 to 1024 x 768)", 0b111, false, false, false,
+                                            640, 480};
 inline constexpr Monitor kMonitorNone{"No monitor", 0b111, false, false, false, 0, 0};
 
 }  // namespace happymac

@@ -151,10 +151,13 @@ public:
         std::vector<std::string> names;
         if constexpr (requires { Mac::kFrontPanelButtons; })
             for (const char* name : Mac::kFrontPanelButtons) names.emplace_back(name);
+        if constexpr (requires { mac_.pcCardSockets(); })
+            if (mac_.pcCardSockets()) names = {Mac::kButtonNames.begin(), Mac::kButtonNames.end()};
         return names;
     }
     void frontPanelButton(unsigned i, bool down) override {
         if constexpr (requires { mac_.frontPanelButton(i, down); }) mac_.frontPanelButton(i, down);
+        if constexpr (requires { mac_.pcCardSockets(); }) mac_.button(i, down);
     }
     bool fitPdsCard(const std::vector<uint8_t>& rom, const std::array<uint8_t, 6>& address) override {
         if constexpr (requires { mac_.fitPdsCard(rom, address); }) return mac_.fitPdsCard(rom, address);
@@ -205,6 +208,9 @@ public:
         return nullptr;
     }
     Scc* serialController() override {
+        // a docked duo's ports are the dock's (DN ch. 14)
+        if constexpr (requires { mac_.docked(); mac_.dock().scc(); })
+            if (mac_.docked()) return &mac_.dock().scc();
         if constexpr (requires { { mac_.scc() } -> std::same_as<Scc&>; }) return &mac_.scc();
         return nullptr;
     }
@@ -450,6 +456,30 @@ public:
     AtaDisk* bayIdeDisk() override {
         if constexpr (requires { mac_.bayIdeDisk(); }) return mac_.bayIdeDisk();
         return nullptr;
+    }
+    // --- the 190's pc card sockets ---
+    unsigned pcCardSockets() override {
+        if constexpr (requires { mac_.pcCardSockets(); }) return mac_.pcCardSockets();
+        return 0;
+    }
+    bool insertPcCard(unsigned socket, std::vector<uint8_t> image, PcCardKind kind) override {
+        if constexpr (requires { mac_.pcCardSockets(); }) return mac_.insertPcCard(socket, std::move(image), kind);
+        return false;
+    }
+    void removePcCard(unsigned socket) override {
+        if constexpr (requires { mac_.pcCardSockets(); }) mac_.removePcCard(socket);
+    }
+    PcCard* pcCard(unsigned socket) override {
+        if constexpr (requires { mac_.pcCardSockets(); }) return mac_.pcCard(socket);
+        return nullptr;
+    }
+    std::string pcCardReport(unsigned socket) override {
+        if constexpr (requires { mac_.pcCardSockets(); })
+            if (auto* card = mac_.pcCard(socket)) return card->describe() + (mac_.pcCardIn(socket) ? "" : ", ejected");
+        return {};
+    }
+    void onPcCardEjected(std::function<void(unsigned)> f) override {
+        if constexpr (requires { mac_.pcCardSockets(); }) mac_.onPcCardEjected(std::move(f));
     }
     void setBatteryPack(bool fitted, double charge) override {
         if constexpr (requires { mac_.setBatteryFitted(fitted); }) {

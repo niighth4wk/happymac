@@ -27,6 +27,7 @@ public:
     static constexpr uint32_t kControl = 0x0;    // expand, command, address 9-4
     static constexpr uint32_t kWordHigh = 0x1;   // address 3-0, data 11-8
     static constexpr uint32_t kWordLow = 0x2;    // data 7-0
+    static constexpr uint32_t kStatusHigh = 0x4; // 3 bytes: the aux status cells, first cell on top
     static constexpr uint32_t kStatusLow = 0x6;  // aux status cells 17-24
     // expand sends an expanded-mode frame; command makes it a write (amic spec p. 41)
     static constexpr uint8_t kSend = 0x80, kCommand = 0x40, kAddressHighBits = 0x3F;
@@ -70,6 +71,8 @@ public:
     // and the sound input jack to input b; empty while nothing is plugged in
     void attachMicrophoneInput(AnalogInput mic) { microphoneInput_ = std::move(mic); }
     bool hasMicrophoneInput() const { return bool(microphoneInput_); }
+    // a tone control between output b and the speaker
+    void attachToneControl(std::function<Analog(Analog)> stage) { toneControl_ = std::move(stage); }
     // a register taking a word, for a board that follows the loopthrough
     void onRegisterSent(std::function<void()> f) { registerSent_ = std::move(f); }
     bool loopsThrough() const { return registers_[kControlRegister] & kLoopThrough; }
@@ -83,6 +86,11 @@ public:
             left += through.left;
             right += through.right;
         }
+        if (toneControl_) {
+            // screamer's output b has no attenuator: the tone control sets the level (Wings ERS)
+            const Analog out = toneControl_({left, right});
+            return {sample(out.left), sample(out.right)};
+        }
         const uint16_t control = registers_[kControlRegister];
         if (control & kSpeakerMute) return {};
         const uint16_t volume = registers_[kSpeakerRegister];
@@ -92,12 +100,15 @@ public:
     }
 
     // the adc's frame: the selected input through register 0's gain
-    Frame adcFrame(Tick from, Tick to) const {
+    Frame adcFrame(Tick from, Tick to) {
         const uint16_t input = registers_[kInputRegister];
         const Analog a = muxOutput(from, to);
         // 0 to 22.5 dB of gain in 1.5 dB steps (asco 2300 2.2)
         const double left = a.left * decibels(kStepDecibels * ((input >> kGainLeftShift) & kGainBits));
         const double right = a.right * decibels(kStepDecibels * (input & kGainBits));
+        // past the range either way: the frame's clipping cells (awacs spec sheet 25)
+        clipped_ = (std::abs(left) > 1.0 ? kClippedLeftCell : 0) | (std::abs(right) > 1.0 ? kClippedRightCell : 0);
+        convertedAt_ = to;
         return {sample(left), sample(right)};
     }
 
@@ -110,10 +121,15 @@ public:
         for (auto& r : registers_) r = 0;
         sends_ = 0;
         sentAt_ = 0;
+        if (loadEvent_) scheduler_->cancel(loadEvent_);
+        loadEvent_ = 0;
+        refused_ = false;
+        clipped_ = 0;
+        resetAt_ = scheduler_ ? scheduler_->now() : 0;
     }
 
     // a word's serial frame; 0 at an unbuilt rate
-    void attachFrameClock(const Scheduler& scheduler, std::function<Tick()> frameTicks) {
+    void attachFrameClock(Scheduler& scheduler, std::function<Tick()> frameTicks) {
         scheduler_ = &scheduler;
         frameTicks_ = std::move(frameTicks);
     }
@@ -126,6 +142,33 @@ public:
     uint16_t word() const { return word_; }
     uint16_t codecRegister(unsigned n) const { return registers_[n]; }
     unsigned long long sends() const { return sends_; }
+
+    // an expanded-mode word from a board whose i/o controller frames it
+    void sendWord(unsigned address, unsigned value) {
+        take(address, value, true);
+        sentAt_ = scheduler_ ? scheduler_->now() : 0;
+    }
+    // the 24 auxiliary cells: extend (always 0), valid, clipping, error, the revision,
+    // the maker (crystal's), the pins (awacs spec sheet 25; PDM ERS, AMIC p. 42)
+    static constexpr uint32_t kValidCell = 1u << 22, kClippedLeftCell = 1u << 21, kClippedRightCell = 1u << 20;
+    static constexpr uint32_t kInvalidMessageCells = 1u << 16;
+    static constexpr uint32_t kRevisionCells = 0b0010u << 12, kMakerCells = 0b0001u << 8;
+    // the screamer that followed it (Apple's AppleScreamerAudio, awacs_hw.h: kAWACsScreamerRevision)
+    static constexpr uint32_t kScreamerCells = 0b0011u << 12;
+    void setScreamer(bool on) { revision_ = on ? kScreamerCells : kRevisionCells; }
+    // calibration takes no more than this many frames (awacs spec sheet 17)
+    static constexpr unsigned kCalibrationFrames = 1024;
+    uint32_t statusWord() const {
+        uint32_t cells = revision_ | kMakerCells | statusLow();
+        const Tick frame = scheduler_ && frameTicks_ ? frameTicks_() : 0;
+        if (frame == 0) return cells;
+        const Tick now = scheduler_->now();
+        if (now >= resetAt_ + frame * kCalibrationFrames) cells |= kValidCell;
+        if (clipped_ && now < convertedAt_ + 2 * frame) cells |= clipped_;
+        // a refused message is answered in the frame after it
+        if (refused_ && now >= sentAt_ && now < sentAt_ + frame) cells |= kInvalidMessageCells;
+        return cells;
+    }
 
     // cells 17-20 are reserved '0000'; bi1 is sent first, so it is bit 3
     uint8_t statusLow() const {
@@ -144,14 +187,7 @@ public:
             if (offset == kWordHigh) word_ = uint16_t((word_ & 0x00FF) | (v << 8));
             else if (offset == kWordLow) word_ = uint16_t((word_ & 0xFF00) | v);
             else {
-                // the word goes out as the aux control field
                 if (v & kSend) {
-                    // another address, or a data request, is ignored (awacs spec sheet 23)
-                    const unsigned address = word_ >> kRegisterShift;
-                    if ((v & kCommand) && !(v & kAddressHighBits) && (kExistingRegisters & (1u << address)))
-                        registers_[address] = uint16_t(word_ & kValueMask);
-                    ++sends_;
-                    if (registerSent_) registerSent_();
                     // out in the aux field of the next whole frame, then done
                     const Tick frame = frameTicks_ ? frameTicks_() : 0;
                     if (!scheduler_ || frame == 0) {
@@ -159,6 +195,11 @@ public:
                     } else {
                         const Tick now = scheduler_->now();
                         sentAt_ = (now / frame + 2) * frame;
+                        if (!loadEvent_)
+                            loadEvent_ = scheduler_->scheduleAfter((now / frame + 1) * frame - now, [this] {
+                                loadEvent_ = 0;
+                                loadFrame();
+                            }, "AWACS control word");
                     }
                 }
                 control_ = v;
@@ -171,11 +212,13 @@ public:
             c.completeRead(uint8_t((control_ & ~kSend) | (sending() ? kSend : 0)));
             return;
         }
-        if (c.size == 1 && !write && offset == kStatusLow) {
-            c.completeRead(statusLow());
+        // read only: a write does nothing (PDM ERS, AMIC p. 42)
+        if (c.size == 1 && offset >= kStatusHigh && offset <= kStatusLow) {
+            if (write) c.completeWrite();
+            else c.completeRead((statusWord() >> (8u * (kStatusLow - offset))) & 0xFFu);
             return;
         }
-        // valid, overflow, error and revision cells, and the port's reads, are unsourced
+        // reads of the data bytes are unsourced
         char what[80];
         std::snprintf(what, sizeof what, "AWACS ($%08X, a %s of %u byte%s)", unsigned(kBase + offset),
                       write ? "write" : "read", c.size, c.size == 1 ? "" : "s");
@@ -185,6 +228,20 @@ public:
     }
 
 private:
+    // the three bytes as they stand when the frame starts: mklinux writes the send bit
+    // first (PDM ERS, AMIC p. 42, "time-multiplexed onto the serial data-out line")
+    void loadFrame() {
+        if (!(control_ & kSend)) return;
+        const unsigned high = unsigned(control_ & kAddressHighBits) << 4;
+        take(high | word_ >> kRegisterShift, word_ & kValueMask, control_ & kCommand);
+    }
+    // another address, or a data request, is ignored (awacs spec sheet 23)
+    void take(unsigned address, unsigned value, bool command) {
+        refused_ = !(command && address < kRegisters && (kExistingRegisters & (1u << address)));
+        if (!refused_) registers_[address] = uint16_t(value & kValueMask);
+        ++sends_;
+        if (registerSent_) registerSent_();
+    }
     static double decibels(double db) { return std::pow(10.0, db / 20.0); }
     static int16_t sample(double v) { return int16_t(std::clamp(v * 32768.0, -32768.0, 32767.0)); }
 
@@ -209,15 +266,20 @@ private:
 
     NotBuilt notBuilt_;
     AnalogInput cdInput_, microphoneInput_;
+    std::function<Analog(Analog)> toneControl_;
     std::function<void()> registerSent_;
     std::string name_ = "AWACS";
     uint8_t control_ = 0, inputs_ = 0;
     uint16_t word_ = 0;
     uint16_t registers_[kRegisters] = {};
+    uint32_t revision_ = kRevisionCells;
     unsigned long long sends_ = 0;
-    const Scheduler* scheduler_ = nullptr;
+    Scheduler* scheduler_ = nullptr;
+    Scheduler::Handle loadEvent_ = 0;
     std::function<Tick()> frameTicks_;
-    Tick sentAt_ = 0;
+    Tick sentAt_ = 0, resetAt_ = 0, convertedAt_ = 0;
+    uint32_t clipped_ = 0;
+    bool refused_ = false;
 };
 
 }  // namespace happymac

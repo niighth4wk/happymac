@@ -406,11 +406,14 @@ private:
         // the centris's i/o-bus cost, primetime in the iosb's place
         const unsigned ioWaits = unsigned((uint64_t(cpuClock_) * 500u + 999'999'999u) /
                                           1'000'000'000u) - 2u;
-        machine_.setWaitStates([this, ioWaits](const BusCycle& cycle) -> unsigned {
+        // primetime's pseudo-dma port, as fast as the iosb's
+        const unsigned dackWaits = MacintoshCentris::pseudoDmaClocks(cpuClock_) - 2u;
+        machine_.setWaitStates([this, ioWaits, dackWaits](const BusCycle& cycle) -> unsigned {
             const Address a = cycle.address;
             if ((a & 0xFC000000u) != MacintoshCentris::kBlockIo) return 0u;
             const Address select = a & kIoRepeat;
             if (select == kMemcBase || select == kSonicBase) return 0u;
+            if (select == kScsiBase && (a & kScsiDack)) return dackWaits;
             if (select == kSccBase)
                 return ioWaits + sccRecovery_.holdOff(machine_, cpuClock_, ioWaits + 2u);
             return ioWaits;
@@ -818,6 +821,13 @@ private:
         explicit RamDecode(MacintoshQuadra605Family& m) : mac(m) {}
         const std::string& name() const override { return name_; }
         bool isMemory() const override { return true; }  // Device::isMemory
+        uint8_t* lineAt(Address a, bool write) override {
+            const unsigned unit = unsigned(a / kBankUnit);
+            const int bank = mac.unitBank_[unit];
+            if (bank < 0) return nullptr;
+            Ram& r = *mac.banks_[unsigned(bank)];
+            return r.lineAt(Address((mac.unitOffset_[unit] + a % kBankUnit) % r.size()), write);
+        }
         void access(BusCycle& c, Address a) override {
             const unsigned unit = unsigned(a / kBankUnit);
             const int bank = mac.unitBank_[unit];

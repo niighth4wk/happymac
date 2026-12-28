@@ -75,11 +75,13 @@ void Ppc601::executeGroup19(uint32_t w) {
         requireSupervisor();
         msr_ = (msr_ & 0xFFFF0000u) | (srr1_ & 0x0000FFFFu);
         msr_ &= msr601::kImplemented;
-        forgetTranslations();
+        modeChanged();
+        purgeQueue();
         nextPc_ = srr0_ & ~3u;
         checkFloatEnabledByMsr();
         return;
-    case 150:  // isync: nothing is prefetched past it here
+    case 150:  // isync: the queue is fetched again
+        purgeQueue();
         return;
     default:
         illegal();

@@ -94,7 +94,6 @@ void M68000::idleImage(std::vector<uint8_t>& image) const {
     blank(image, base, *this, exceptions_);
     // the fetch memo only repeats what translate and findLine would do
     blank(image, base, *this, fetchLines040_);
-    blank(image, base, *this, icacheGeneration040_);
     // the rerun snapshot: retaken as each instruction begins (68020 on)
     if (mc68020Family()) blank(image, base, *this, preInstruction_);
     // the pipeline as the next instruction sees it: relative to the last
@@ -140,6 +139,7 @@ void Mc68040Mmu::idleImage(std::vector<uint8_t>& image) const {
     const size_t base = appendBytes(image, *this);
     blank(image, base, *this, imemo_);
     blank(image, base, *this, dmemo_);
+    blank(image, base, *this, memosWritten_);
     blank(image, base, *this, iatc_.counter);
     blank(image, base, *this, iatc_.hint);
     blank(image, base, *this, datc_.counter);

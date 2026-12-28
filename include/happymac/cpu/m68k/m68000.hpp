@@ -270,10 +270,8 @@ public:
     unsigned step();
 
     // --- bursts ---
-    // steps run back to back, each charged its cycles at once, as a host
-    // loop does; it returns to the host after an event ran, an i/o access,
-    // a step without time, a halt, `most` steps or machine time reaching
-    // `until`: only those can change what a host checks between steps
+    // steps back to back, until something a host checks for may have changed:
+    // an event, an i/o access, a step without time, a halt or a limit
     struct Burst {
         unsigned long long steps = 0;
         unsigned lastCycles = 0;
@@ -298,14 +296,15 @@ private:
         // register: what the full path does then
         if (model_ == Model::Mc68040 && !prefetchFaulted040_[0] && !prefetchFaulted040_[1]) {
             const Address a = s_.pc + 4u;
-            if ((a & 1u) == 0u && halfLine040_.valid && halfLine040_.logical == (a & ~Address(7)) &&
-                halfLine040_.supervisor == supervisor()) {
+            if ((a & 1u) == 0u &&
+                ((halfLine040_.valid && halfLine040_.logical == (a & ~Address(7)) &&
+                  halfLine040_.supervisor == supervisor()) || fetchKnown040(a))) {
                 const uint16_t word = s_.prefetch[0];
                 s_.prefetch[0] = s_.prefetch[1];
                 prefetchFaultAddress040_[0] = prefetchFaultAddress040_[1];
                 prefetchFaultAtc040_[0] = prefetchFaultAtc040_[1];
                 fetchFault040_ = false;
-                s_.prefetch[1] = halfLine040_.words[(a >> 1) & 3u];
+                s_.prefetch[1] = halfLine040_.word(a);
                 s_.pc += 2u;
                 return word;
             }
@@ -313,6 +312,7 @@ private:
         return fetchWordFully();
     }
     uint16_t fetchWordFully();
+    bool fetchKnown040(Address a);
     // one stream word, through the cache when enabled
     uint16_t fetchInstructionWord(Address a);
     uint32_t fetchLong();
@@ -334,6 +334,8 @@ private:
 
     // --- memory, with address-error detection ---
     uint32_t readMemory(Address a, Size size);
+    uint32_t readData040(Address a, Size size);
+    void writeData040(Address a, Size size, uint32_t value);
     void writeMemory(Address a, Size size, uint32_t value);
 public:
     // the 68030's cacr (MC68030UM figure 6-14)
@@ -645,9 +647,8 @@ private:
         previousWasMove16_ = (s_.instructionRegister & 0xFFC0u) == 0xF600u;
         return pipeline040_.advance(t, 2u * (dataReadMisses_ + instructionFetchCycles_));
     }
-    // a conditional branch's time hangs on its outcome alone, as
-    // mc68040Timing reads it: Bcc taken (1) or not (0); DBcc after it ran,
-    // condition true (4), count run out (3) or looping (2); else -1
+    // a branch's time by its outcome: Bcc not taken 0, taken 1;
+    // DBcc looping 2, count run out 3, condition true 4; else -1
     int branchOutcome040() const {
         const uint16_t op = s_.instructionRegister;
         const unsigned condition = (op >> 8) & 0xFu;
@@ -685,7 +686,20 @@ private:
     unsigned finish(unsigned cycles);
 
     // the 16 conditions (M68000PRM table 3-19)
-    bool testCondition(unsigned condition) const;
+    // M68000PRM table 3-19: for each condition, a bit for every NZVC
+    static constexpr std::array<uint16_t, 16> kConditionTrue = [] {
+        std::array<uint16_t, 16> table{};
+        for (unsigned ccr = 0; ccr < 16; ++ccr) {
+            const bool n = ccr & 8u, z = ccr & 4u, v = ccr & 2u, c = ccr & 1u;
+            const bool is[8] = {true, !c && !z, !c, !z, !v, !n, n == v, n == v && !z};
+            for (unsigned pair = 0; pair < 8; ++pair)
+                table[2u * pair + (is[pair] ? 0u : 1u)] |= uint16_t(1u << ccr);
+        }
+        return table;
+    }();
+    bool testCondition(unsigned condition) const {
+        return (kConditionTrue[condition & 0xFu] >> (s_.sr & 0xFu)) & 1u;
+    }
 
     // --- stack ---
     void pushWord(uint16_t v);
@@ -940,7 +954,23 @@ private:
     bool dataWrite040(Address physical, unsigned bytes, uint32_t value,
                       Mc68040Mmu::CacheMode cm, bool allocate);
     // find a line; null on a miss
-    Cache040::Line* findLine(Cache040& cache, Address physical);
+    static Cache040::Line* findLine(Cache040& cache, Address physical) {
+        // set from bits 9-4; tag bits 31-10 (UM 4.1)
+        const unsigned set = (physical >> 4) & (Cache040::kSets - 1u);
+        const uint32_t tag = physical >> 10;
+        // a line is in one way at most, so the set's last hit answers exactly
+        auto& ways = cache.sets[set];
+        Cache040::Line& last = ways[cache.hint[set]];
+        if (last.valid && last.tag == tag) return &last;
+        for (unsigned w = 0; w < Cache040::kWays; ++w) {
+            Cache040::Line& l = ways[w];
+            if (l.valid && l.tag == tag) {
+                cache.hint[set] = uint8_t(w);
+                return &l;
+            }
+        }
+        return nullptr;
+    }
     // the line a miss replaces
     Cache040::Line& victimLine(Cache040& cache, Address physical);
     // push a line's dirty longs
@@ -1053,14 +1083,19 @@ private:
         bool valid = false;
         Address logical = 0;       ///< 8-byte aligned
         bool supervisor = false;
-        std::array<uint16_t, 4> words{};
+        uint64_t words = 0;        // the first in the top bits
+        uint16_t word(Address a) const { return uint16_t(words >> (48u - 8u * (a & 6u))); }
+        void hold(Address half, bool s, const uint32_t* pair) {
+            valid = true;
+            logical = half;
+            supervisor = s;
+            words = uint64_t(pair[0]) << 32 | pair[1];
+        }
     };
     HalfLine040 halfLine040_{};
 
     // --- the fetch memo ---
-    // a line the instruction cache answered, with the translation that found
-    // it: a fetch from it again does what translate and findLine would do,
-    // while the mmu's stamp, the cache's generation and the CACR are the same
+    // a cache line found before, good while the mmu's stamp, the cache and the CACR are the same
     struct FetchLine040 {
         bool valid = false;
         bool supervisor = false;
@@ -1069,13 +1104,11 @@ private:
         uint8_t way = 0;
         Address logicalLine = 0;
         uint32_t cacr = 0;
-        uint64_t icacheGeneration = 0;
-        Mc68040Mmu::InstructionStamp mmu;
+        uint32_t tag = 0;
+        uint64_t page = 0;   // the mmu's memo it came through
     };
     static constexpr unsigned kFetchLines040 = 32;
     std::array<FetchLine040, kFetchLines040> fetchLines040_{};
-    // bumped by every change to the instruction cache's lines
-    uint64_t icacheGeneration040_ = 0;
 
     std::unique_ptr<Mc68040Mmu> mmu040_;
     Cache040 icache40_;

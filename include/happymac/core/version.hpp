@@ -6,7 +6,7 @@
 namespace happymac {
 
 // the public number: x.y.z-stable for a release, x.y.z-dev between releases
-#define HAPPYMAC_RELEASE "1.0.1-dev"
+#define HAPPYMAC_RELEASE "1.0.2-dev"
 
 // written only here; an internal build adds machines built, then changes
 // since that count moved

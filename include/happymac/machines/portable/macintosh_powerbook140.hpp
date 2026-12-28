@@ -1056,7 +1056,7 @@ private:
     Scc scc_{"SCC", 1};
     SccRecovery sccRecovery_;
     AppleSoundChip asc_{"ASC"};
-    AdbKeyboard adbKeyboard_;
+    AdbKeyboard adbKeyboard_{AdbKeyboard::kStandard};
     AdbMouse adbMouse_;
 
     std::array<Signal*, 8> pmBus_{};

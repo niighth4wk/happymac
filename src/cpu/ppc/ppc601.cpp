@@ -43,6 +43,7 @@ void Ppc601::hardReset() {
     hid1_ = hid2_ = hid5_ = hid15_ = 0;
     sr_.fill(0);
     forgetTranslations();
+    purgeQueue();
     noteEveryPageWritten();  // the emulator's own: no block outlives a reset
     utlb_.fill(TlbEntry{});  // the tlbs all 0s (601UM table 2-36)
     purgeItlb();
@@ -54,6 +55,7 @@ void Ppc601::hardReset() {
     pc_ = kResetFetch;
     state_ = State::Running;
     stopReason_.clear();
+    openTiming();
     timing_ = Timing{};
 }
 
@@ -77,7 +79,12 @@ uint64_t Ppc601::run(uint64_t count, uint64_t untilCycles) {
     jitCount_ = count;
     jitUntil_ = untilCycles;
     while (stepsThisRun_ < count && state_ == State::Running) {
-        if (jitOn_) {
+        if (blocksOn_ && !faster_) {
+            boardTouched_ = false;
+            const Ran ran = runBlocks(count, untilCycles);
+            if (ran == Ran::Ended) break;
+            if (ran == Ran::Words) continue;
+        } else if (jitOn_) {
             const uint32_t ran = faster_ ? fastRun() : jitRun();
             if (ran == kJitStop) break;
             if (ran == kJitRan) continue;
@@ -145,7 +152,7 @@ uint32_t Ppc601::jitStep(uint32_t physical, uint32_t word) {
 
 // the block at pc, made once its first word is hot; kJitNone to step instead
 uint32_t Ppc601::jitRun() {
-    if (trace_ || littleEndian() || !fetchPageValid_ || (pc_ >> 12) != fetchPage_) return kJitNone;
+    if (hooked() || littleEndian() || !fetchPageValid_ || (pc_ >> 12) != fetchPage_) return kJitNone;
     const uint32_t physical = fetchPagePhysical_ | (pc_ & 0xFFFu);
     Ppc601Jit::Block block = jit_.find(physical);
     if (!block) {
@@ -212,7 +219,6 @@ void Ppc601::setDecrementer(uint32_t v) {
 void Ppc601::step() {
     if (state_ != State::Running) return;
     stepClock_ = timing_.clock;
-    timing_.before = timing_.kind;
     timing_.kind = Timing::Kind::Other;
     // external interrupt above the decrementer, both held off by msr[ee] (601UM table 5-3)
     if (msr_ & msr601::kEE) {
@@ -223,25 +229,38 @@ void Ppc601::step() {
                 raise(Ppc601Vector::Decrementer, pc_, 0);
             }
         } catch (const Abort&) {
-            if (faster_) fasterClock();
-            else timeException();
+            if (faster_) {
+                fasterClock();
+                return;
+            }
+            openTiming();
+            timing_.slow = false;
+            timeException();
             return;
         }
     }
     ++instructions_;
     try {
         const uint32_t w = fetch(pc_);
-        if (trace_) trace_(pc_, w);
+        if (hooked()) trace_(pc_, w);
         if (idle_.tracing) idleNoteInstruction(w);
         word_ = w;
         nextPc_ = pc_ + 4;
         breakpointChecked_ = false;
         floatEnabled_ = 0;
         if (hid1_ >> kHid1ModeShift & 7u) debugBeforeInstruction();
+        const TimingOp& op = *fetchedOp_;
         if (faster_) fasterClock();
-        else timeInstruction(*fetchedOp_);
-        (this->*kRuns[fetchedOp_->run])(w);
-        if (timing_.kind == Timing::Kind::Branch && !faster_) timeBranch(nextPc_ != pc_ + 4);
+        else if (!op.isBranch()) timeWord(op, timingKey(op));
+        quietTraps_ = true;
+        kRuns[op.run](*this, w);
+        quietTraps_ = false;
+        if (trapped_) {
+            trapped_ = false;
+            if (!faster_) timeRaised();
+            return;
+        }
+        if (op.isBranch() && !faster_) timeWord(op, nextPc_ != pc_ + 4);
         // the instruction's results are in; then its floating-point enabled exception
         if (floatEnabled_) {
             const uint32_t srr1 = floatEnabled_;
@@ -253,23 +272,35 @@ void Ppc601::step() {
         if ((msr_ & msr601::kSE) || (hid1_ >> kHid1ModeShift & 7u)) debugAfterInstruction(w, from);
     } catch (const Abort&) {
         // an exception has set pc, or the core has stopped
-        if (state_ == State::Running && !faster_) timeException();
+        quietTraps_ = false;
+        if (state_ == State::Running && !faster_) timeRaised();
     }
+}
+
+void Ppc601::timeRaised() {
+    openTiming();
+    timing_.slow = timing_.kind == Timing::Kind::SlowMtspr;
+    timeException();
 }
 
 // --- exceptions ---
 
 void Ppc601::raise(Ppc601Vector v, uint32_t srr0, uint32_t srr1Bits) {
+    enterException(v, srr0, srr1Bits);
+    throw Abort{};
+}
+
+void Ppc601::enterException(Ppc601Vector v, uint32_t srr0, uint32_t srr1Bits) {
     srr0_ = srr0;
     srr1_ = (srr1Bits & 0xFFFF0000u) | (msr_ & 0x0000FFFFu);
     uint32_t cleared = msr601::kClearedByException;
     if (v == Ppc601Vector::MachineCheck) cleared |= msr601::kME;  // table 5-9
     msr_ &= ~cleared;
-    forgetTranslations();
+    modeChanged();
+    purgeQueue();
     reserved_ = false;  // an exception clears the reservation (601UM 3.5.7)
     pc_ = vectorAddress(v);
     if (exceptionTrace_) exceptionTrace_(uint32_t(v), srr0, dar_);
-    throw Abort{};
 }
 
 void Ppc601::notBuilt(const std::string& what) {
@@ -378,7 +409,7 @@ void Ppc601::fastCheckMap() {
     fastGeneration_ = g;
     fastMemoryGeneration_ = m;
     std::fill(fastPages_.begin(), fastPages_.end(), FastPage{});
-    ++dataMemoGeneration_;  // and every data page with it
+    forgetDataPages();  // and every data page with it
     noteEveryPageWritten();  // a block's page may be other memory now
     ++cacheChanges_;  // the fetch sector may be gone
 }
@@ -437,6 +468,16 @@ void Ppc601::alignment(uint32_t ea) {
 }
 
 uint32_t Ppc601::load(uint32_t ea, unsigned bytes) {
+    // aligned, on a page read just before, with no breakpoint: none of the checks can say no
+    if (!(ea & (bytes - 1)) && !hid5_) {
+        const DataMemo& m = loadMemo_[(ea >> kPageShift) & (kDataMemos - 1)];
+        if (heldPage(m, ea)) {
+            const uint32_t physical = pagePhysical(m, ea) ^ endianFlip(bytes);
+            lastPhysical_ = physical;
+            idleNoteAccess(physical, bytes);
+            return uint32_t(readPhysical(physical, bytes, accessWim_));
+        }
+    }
     checkDataAccess(ea, bytes);
     dataBreakpoint(ea, bytes, false);
     if (ea % bytes == 0) {
@@ -484,6 +525,15 @@ void Ppc601::writeMisaligned(uint32_t ea, unsigned bytes, uint64_t value) {
 }
 
 void Ppc601::store(uint32_t ea, unsigned bytes, uint32_t value) {
+    if (!(ea & (bytes - 1)) && !hid5_) {
+        const DataMemo& m = storeMemo_[(ea >> kPageShift) & (kDataMemos - 1)];
+        if (heldPage(m, ea)) {
+            const uint32_t physical = pagePhysical(m, ea) ^ endianFlip(bytes);
+            idleNoteAccess(physical, bytes);
+            writePhysical(physical, bytes, value, accessWim_);
+            return;
+        }
+    }
     checkDataAccess(ea, bytes);
     dataBreakpoint(ea, bytes, true);
     if (ea % bytes == 0) {
@@ -585,14 +635,16 @@ void Ppc601::moveToSpr(uint32_t w) {
     case kSprHid0:
         // a checkstop source bit can be cleared, never set (601UM 2.3.3.13.1)
         hid0_ = (v & ~kHid0Sources) | (hid0_ & v & kHid0Sources);
+        purgeQueue();
         return;
-    case kSprHid1: hid1_ = v; return;
-    case kSprHid2: hid2_ = v; return;
+    case kSprHid1: hid1_ = v; purgeQueue(); return;
+    case kSprHid2: hid2_ = v; purgeQueue(); return;
     case kSprHid5: hid5_ = v; return;
     case kSprHid15: hid15_ = v; return;
     default:
         if (n >= kSprSprg0 && n < kSprSprg0 + 4) sprg_[n - kSprSprg0] = v;
         else if (n >= kSprIbat0u && n < kSprIbat0u + 8) {
+            keepQueue();
             bat_[n - kSprIbat0u] = v;
             forgetTranslations();
             purgeItlb();
@@ -615,49 +667,119 @@ void Ppc601::setCr0(uint32_t result) {
 
 namespace {
 enum RunIndex : uint8_t {
-    kRunExecute, kRunLwz, kRunLwzu, kRunLbz, kRunLhz, kRunLha, kRunLhau, kRunStw, kRunStwu, kRunStb, kRunSth,
-    kRunBclr, kRunBcctr, kRunMfspr, kRunMtspr, kRunOr, kRunCmp, kRunCmpl, kRunAdd, kRunCount
+    kRunExecute, kRunLwz, kRunLwzu, kRunLbz, kRunLbzu, kRunLhz, kRunLhzu, kRunLha, kRunLhau, kRunStw, kRunStwu,
+    kRunStb, kRunStbu, kRunSth, kRunSthu,
+    kRunLwzx, kRunLbzx, kRunLhzx, kRunLhax, kRunLwzux, kRunLbzux, kRunLhzux, kRunLhaux, kRunStwx, kRunStbx, kRunSthx,
+    kRunBclr, kRunBcctr, kRunMfspr, kRunMtspr, kRunMtlr, kRunMtctr, kRunOr, kRunCmp, kRunCmpl, kRunAdd, kRunSubf,
+    kRunAnd, kRunExtsh, kRunMtcrf, kRunAddi, kRunAddis, kRunCmpli, kRunCmpi, kRunBc, kRunB, kRunRlwimi, kRunRlwinm,
+    kRunOri, kRunAndi, kRunAddic, kRunGroup31, kRunCount
 };
 }  // namespace
 
 // indexed by RunIndex
 const Ppc601::Run Ppc601::kRuns[] = {
-    &Ppc601::execute,
-    &Ppc601::runLoadD<4, false, false>, &Ppc601::runLoadD<4, true, false>, &Ppc601::runLoadD<1, false, false>,
-    &Ppc601::runLoadD<2, false, false>, &Ppc601::runLoadD<2, false, true>, &Ppc601::runLoadD<2, true, true>,
-    &Ppc601::runStoreD<4, false>, &Ppc601::runStoreD<4, true>, &Ppc601::runStoreD<1, false>,
-    &Ppc601::runStoreD<2, false>,
-    &Ppc601::runBclr, &Ppc601::runBcctr, &Ppc601::moveFromSpr, &Ppc601::moveToSpr,
-    &Ppc601::runOr, &Ppc601::runCmp, &Ppc601::runCmpl, &Ppc601::runAdd,
+    &call<&Ppc601::execute>,
+    &call<&Ppc601::runLoadD<4, false, false>>, &call<&Ppc601::runLoadD<4, true, false>>,
+    &call<&Ppc601::runLoadD<1, false, false>>, &call<&Ppc601::runLoadD<1, true, false>>,
+    &call<&Ppc601::runLoadD<2, false, false>>, &call<&Ppc601::runLoadD<2, true, false>>,
+    &call<&Ppc601::runLoadD<2, false, true>>, &call<&Ppc601::runLoadD<2, true, true>>,
+    &call<&Ppc601::runStoreD<4, false>>, &call<&Ppc601::runStoreD<4, true>>,
+    &call<&Ppc601::runStoreD<1, false>>, &call<&Ppc601::runStoreD<1, true>>,
+    &call<&Ppc601::runStoreD<2, false>>, &call<&Ppc601::runStoreD<2, true>>,
+    &call<&Ppc601::runLoadX<4, false, false>>, &call<&Ppc601::runLoadX<1, false, false>>,
+    &call<&Ppc601::runLoadX<2, false, false>>, &call<&Ppc601::runLoadX<2, false, true>>,
+    &call<&Ppc601::runLoadX<4, true, false>>, &call<&Ppc601::runLoadX<1, true, false>>,
+    &call<&Ppc601::runLoadX<2, true, false>>, &call<&Ppc601::runLoadX<2, true, true>>,
+    &call<&Ppc601::runStoreX<4>>, &call<&Ppc601::runStoreX<1>>, &call<&Ppc601::runStoreX<2>>,
+    &call<&Ppc601::runBclr>, &call<&Ppc601::runBcctr>, &call<&Ppc601::moveFromSpr>, &call<&Ppc601::moveToSpr>,
+    [](Ppc601& cpu, uint32_t w) { cpu.lr_ = cpu.r_[rD(w)]; }, [](Ppc601& cpu, uint32_t w) { cpu.ctr_ = cpu.r_[rD(w)]; },
+    &call<&Ppc601::runOr>, &call<&Ppc601::runCmp>, &call<&Ppc601::runCmpl>, &call<&Ppc601::runAdd>,
+    [](Ppc601& cpu, uint32_t w) {  // subf
+        const uint32_t res = cpu.r_[rB(w)] - cpu.r_[rA(w)];
+        cpu.r_[rD(w)] = res;
+        if (rc(w)) cpu.setCr0(res);
+    },
+    [](Ppc601& cpu, uint32_t w) {  // and
+        const uint32_t res = cpu.r_[rD(w)] & cpu.r_[rB(w)];
+        cpu.r_[rA(w)] = res;
+        if (rc(w)) cpu.setCr0(res);
+    },
+    [](Ppc601& cpu, uint32_t w) {  // extsh
+        const uint32_t res = uint32_t(int32_t(int16_t(cpu.r_[rD(w)])));
+        cpu.r_[rA(w)] = res;
+        if (rc(w)) cpu.setCr0(res);
+    },
+    &call<&Ppc601::runMtcrf>,
+    &call<&Ppc601::executeMajor<14>>, &call<&Ppc601::executeMajor<15>>, &call<&Ppc601::executeMajor<10>>,
+    &call<&Ppc601::executeMajor<11>>, &call<&Ppc601::executeMajor<16>>, &call<&Ppc601::executeMajor<18>>,
+    &call<&Ppc601::executeMajor<20>>, &call<&Ppc601::executeMajor<21>>, &call<&Ppc601::executeMajor<24>>,
+    &call<&Ppc601::executeMajor<28>>, &call<&Ppc601::executeMajor<12>>, &call<&Ppc601::executeGroup31>,
 };
 
-// the most frequent words in Copland's start-up and the 68k emulator; the rest through execute()
+// the most frequent words; the rest through execute()
 uint8_t Ppc601::runFor(uint32_t w) {
     static_assert(std::size(kRuns) == kRunCount, "a handler for each RunIndex");
     switch (opcode(w)) {
+    case 10: return kRunCmpli;
+    case 11: return kRunCmpi;
+    case 12: return kRunAddic;
+    case 14: return kRunAddi;
+    case 15: return kRunAddis;
+    case 16: return kRunBc;
+    case 18: return kRunB;
+    case 20: return kRunRlwimi;
+    case 21: return kRunRlwinm;
+    case 24: return kRunOri;
+    case 28: return kRunAndi;
     case 32: return kRunLwz;
     case 33: return kRunLwzu;
     case 34: return kRunLbz;
+    case 35: return kRunLbzu;
     case 40: return kRunLhz;
+    case 41: return kRunLhzu;
     case 42: return kRunLha;
     case 43: return kRunLhau;
     case 36: return kRunStw;
     case 37: return kRunStwu;
     case 38: return kRunStb;
+    case 39: return kRunStbu;
     case 44: return kRunSth;
+    case 45: return kRunSthu;
     case 19: return xo10(w) == 16 ? kRunBclr : xo10(w) == 528 ? kRunBcctr : kRunExecute;
     case 31:
         switch (xo10(w)) {  // exact xo10: an oe or other bit set goes the whole way
         case 339: return kRunMfspr;
-        case 467: return kRunMtspr;
+        case 467: return sprField(w) == kSprLr ? kRunMtlr : sprField(w) == kSprCtr ? kRunMtctr : kRunMtspr;
         case 444: return kRunOr;
         case 0: return kRunCmp;
         case 32: return kRunCmpl;
         case 266: return kRunAdd;
-        default: return kRunExecute;
+        case 40: return kRunSubf;
+        case 28: return kRunAnd;
+        case 922: return kRunExtsh;
+        case 144: return kRunMtcrf;
+        case 23: return kRunLwzx;
+        case 55: return kRunLwzux;
+        case 87: return kRunLbzx;
+        case 119: return kRunLbzux;
+        case 279: return kRunLhzx;
+        case 311: return kRunLhzux;
+        case 343: return kRunLhax;
+        case 375: return kRunLhaux;
+        case 151: return kRunStwx;
+        case 215: return kRunStbx;
+        case 407: return kRunSthx;
+        default: return kRunGroup31;
         }
     default: return kRunExecute;
     }
+}
+
+// execute's switch, its case known
+template <unsigned Major>
+void Ppc601::executeMajor(uint32_t w) {
+    if (opcode(w) != Major) __builtin_unreachable();
+    executeWord(w);
 }
 
 // executeLoadStoreD's d-form loads and stores
@@ -669,6 +791,24 @@ void Ppc601::runLoadD(uint32_t w) {
     if (Signed) v = uint32_t(int32_t(int16_t(v)));
     r_[d] = v;
     if (Update && a != 0 && a != d) r_[a] = ea;
+}
+
+// executeLoadStore31's indexed ones
+template <unsigned Bytes, bool Update, bool Signed>
+void Ppc601::runLoadX(uint32_t w) {
+    const unsigned d = rD(w), a = rA(w);
+    const uint32_t ea = ((Update || a) ? r_[a] : 0) + r_[rB(w)];
+    uint32_t v = load(ea, Bytes);
+    if (Signed) v = uint32_t(int32_t(int16_t(v)));
+    r_[d] = v;
+    if (Update && a != 0 && a != d) r_[a] = ea;
+}
+
+template <unsigned Bytes>
+void Ppc601::runStoreX(uint32_t w) {
+    const unsigned a = rA(w);
+    constexpr uint32_t kMask = Bytes == 4 ? 0xFFFFFFFFu : (1u << (8 * Bytes)) - 1;
+    store((a ? r_[a] : 0) + r_[rB(w)], Bytes, r_[rD(w)] & kMask);
 }
 
 template <unsigned Bytes, bool Update>
@@ -688,6 +828,16 @@ void Ppc601::runBcctr(uint32_t w) {
     const bool taken = conditionPasses(rD(w), rA(w));
     if (lk(w)) lr_ = pc_ + 4;
     if (taken) nextPc_ = target;
+}
+
+// each of crm's bits a field (601UM mtcrf)
+void Ppc601::runMtcrf(uint32_t w) {
+    uint32_t m = (w >> 12) & 0xFF;
+    m = (m | m << 12) & 0x000F000Fu;
+    m = (m | m << 6) & 0x03030303u;
+    m = (m | m << 3) & 0x11111111u;
+    m *= 15;
+    cr_ = (cr_ & ~m) | (r_[rD(w)] & m);
 }
 
 // executeGroup31's or, cmp, cmpl and add
@@ -717,7 +867,9 @@ void Ppc601::runAdd(uint32_t w) {
 
 // --- dispatch by primary opcode (601UM table A-1) ---
 
-void Ppc601::execute(uint32_t w) {
+void Ppc601::execute(uint32_t w) { executeWord(w); }
+
+[[gnu::always_inline]] inline void Ppc601::executeWord(uint32_t w) {
     const unsigned op = opcode(w);
     switch (op) {
     case 3:  // twi

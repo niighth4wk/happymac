@@ -27,9 +27,15 @@ unsigned sectorOf(uint32_t physical) { return (physical >> 5) & 1u; }
 Ppc601::CacheLine* Ppc601::findLine(uint32_t physical, unsigned& way) {
     const unsigned set = (physical >> kLineShift) & (kCacheSets - 1);
     const uint32_t tag = physical >> kTagShift;
+    uint8_t& guess = wayGuess_[(physical >> kLineShift) & (wayGuess_.size() - 1)];
+    way = guess;
+    if (CacheLine& line = cache_[set * kCacheWays + way]; line.tag == tag && line.valid()) return &line;
     for (way = 0; way < kCacheWays; ++way) {
         CacheLine& line = cache_[set * kCacheWays + way];
-        if (line.tag == tag && line.valid()) return &line;
+        if (line.tag == tag && line.valid()) {
+            guess = uint8_t(way);
+            return &line;
+        }
     }
     return nullptr;
 }
@@ -56,6 +62,7 @@ void Ppc601::touchLine(unsigned set, unsigned way) {
 void Ppc601::setSector(CacheLine& line, unsigned sector, Mesi state) {
     if (state == Mesi::I && line.state[sector] != Mesi::I) ++cacheChanges_;
     line.state[sector] = state;
+    if (state == Mesi::I) bytesChanged(line, sector);
 }
 
 void Ppc601::invalidateCache() {
@@ -64,6 +71,7 @@ void Ppc601::invalidateCache() {
         for (unsigned way = 0; way < kCacheWays; ++way) order[way] = uint8_t(way);
     ++cacheChanges_;
     fetchSector_ = nullptr;
+    sectorStamps_.fill(0);
 }
 
 // --- bus transfers ---
@@ -72,6 +80,7 @@ void Ppc601::invalidateCache() {
 void Ppc601::fillSector(CacheLine& line, uint32_t physical, Mesi state) {
     const uint32_t base = physical & ~kSectorMask;
     uint8_t* d = line.data.data() + (base & kLineMask);
+    bytesChanged(line, sectorOf(physical));
     // a board cache answers first, before the tenure it times
     const uint8_t* board = bus_.sectorRead ? bus_.sectorRead(base, fillForFetch_) : nullptr;
     beginTransfer(Bus::Transfer::BurstRead, physical);
@@ -139,7 +148,7 @@ void Ppc601::reloadAdjacent(CacheLine& line, uint32_t physical, bool fetch) {
 Ppc601::CacheLine& Ppc601::claimSector(uint32_t physical, Mesi state, bool fill, unsigned& way) {
     const unsigned set = (physical >> kLineShift) & (kCacheSets - 1);
     const unsigned sector = sectorOf(physical), other = sector ^ 1u;
-    auto zero = [&](CacheLine& l) { std::memset(l.data.data() + sector * kSectorBytes, 0, kSectorBytes); };
+    auto zero = [&](CacheLine& l) { bytesChanged(l, sector), std::memset(l.data.data() + sector * kSectorBytes, 0, kSectorBytes); };
     if (CacheLine* line = findLine(physical, way)) {
         if (fill) fillSector(*line, physical, state);
         else zero(*line);
@@ -176,6 +185,7 @@ void Ppc601::leaveCacheFor(uint32_t physical) {
 
 void Ppc601::setFaster(bool on) {
     if (on == faster_) return;
+    openTiming();
     // whatever the caches hold goes to memory first, then they hold nothing
     for (unsigned i = 0; i < cache_.size(); ++i) {
         CacheLine& line = cache_[i];
@@ -194,7 +204,7 @@ void Ppc601::setFaster(bool on) {
     faster_ = on;
     fasterSettled_ = false;
     fastPages_.assign(on ? kFastPages : 0, FastPage{});
-    ++dataMemoGeneration_;
+    forgetDataPages();
     noteEveryPageWritten();
     ++cacheChanges_;
 }
@@ -214,9 +224,7 @@ uint32_t Ppc601::fetchFaster(uint32_t physical) {
     } else {
         w = uint32_t(readPhysical(physical, 4, accessWim_ | kWimI, true));
     }
-    TimingOp& op = decoded_[(physical >> 5) & (kDecodedSectors - 1)].ops[(physical >> 2) & 7u];
-    if (op.word != w) op = describeTiming(w);
-    fetchedOp_ = &op;
+    fetchedOp_ = &decodedOp(decoded_[(physical >> 5) & (kDecodedSectors - 1)], physical, w);
     return w;
 }
 
@@ -298,9 +306,7 @@ uint32_t Ppc601::fetchPhysical(uint32_t physical) {
             decoded.line = uint16_t(set * kCacheWays + fetchSectorWay_);
         }
     }
-    TimingOp& op = decoded.ops[(physical >> 2) & (decoded.ops.size() - 1)];
-    if (op.word != w) op = describeTiming(w);
-    fetchedOp_ = &op;
+    fetchedOp_ = &decodedOp(decoded, physical, w);
     return w;
 }
 
@@ -337,6 +343,7 @@ void Ppc601::writePhysical(uint32_t physical, unsigned bytes, uint64_t value, ui
     const bool present = line && line->state[sector] != Mesi::I;
     auto put = [&] {
         uint8_t* p = line->data.data() + (physical & kLineMask);
+        bytesChanged(*line, sector);
         if (idleRecording())
             for (unsigned i = 0; i < bytes; ++i)
                 if (p[i] != uint8_t(value >> (8 * (bytes - 1 - i)))) {
@@ -443,6 +450,7 @@ void Ppc601::cacheInstruction(unsigned xo, uint32_t ea) {
         const unsigned sector = sectorOf(physical);
         if (line && line->state[sector] != Mesi::I) {
             if (idleRecording()) idle_.cacheWritten = true;
+            bytesChanged(*line, sector);
             std::memset(line->data.data() + sector * kSectorBytes, 0, kSectorBytes);
             line->state[sector] = Mesi::M;  // from s, after the kill
         } else {

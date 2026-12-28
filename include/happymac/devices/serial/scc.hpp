@@ -60,11 +60,13 @@ public:
     enum ReceiveControl : uint8_t {
         kWr3RxEnable = 1u << 0,
         kWr3EnterHunt = 1u << 4,
+        kWr3AutoEnables = 1u << 5,  ///< /CTS enables the transmitter, /DCD the receiver
     };
 
     // WR4
     enum Mode : uint8_t {
         kWr4ParityEnable = 1u << 0,
+        kWr4ParityEven = 1u << 1,
         kWr4StopMask = 3u << 2,     ///< 00 sync modes, 01 1, 10 1.5, 11 2 stop bits
         kWr4SyncModeMask = 3u << 4, ///< 00 monosync, 01 bisync, 10 SDLC, 11 external
         kWr4Sdlc = 2u << 4,
@@ -74,7 +76,10 @@ public:
     // WR5, figure 5-6
     enum TransmitControl : uint8_t {
         kWr5TxCrcEnable = 1u << 0,
+        kWr5RequestToSend = 1u << 1,
         kWr5TxEnable = 1u << 3,
+        kWr5SendBreak = 1u << 4,
+        kWr5DataTerminalReady = 1u << 7,
     };
 
     // WR9, figure 5-11
@@ -162,10 +167,41 @@ public:
     // each asynchronous character as it leaves TxD
     using CharacterSent = std::function<void(Channel, uint8_t)>;
     void onCharacterSent(CharacterSent f) { characterSent_ = std::move(f); }
+    // TxD began or ended a run of 1s: an idle line's marks, or an abort
+    void onMarking(std::function<void(Channel, bool)> f) { markingChanged_ = std::move(f); }
+    bool marking(Channel c) const;
+    // one bit's time at TxD; 0 without a clock
+    Tick transmitBitTicks(Channel c) const { return bitTicks(c); }
     // a character complete at RxD, its stop bit seen
     void characterArrived(Channel c, uint8_t character);
     // one asynchronous character's time at the receiver's settings; 0 without a clock
     Tick characterTicks(Channel c) const;
+
+    // a cable's end: what leaves the asynchronous transmitter, bit by bit
+    struct LineCharacter {
+        unsigned bits;   // start, data, parity and stop, the first bit lowest
+        unsigned count;
+        Tick bit;
+    };
+    class Line {
+    public:
+        virtual ~Line() = default;
+        virtual void character(const LineCharacter& sent) = 0;
+        // the outputs asserted: DTR, RTS (the board's line driver) and a break
+        virtual void pins(bool dtr, bool rts, bool sendBreak) = 0;
+    };
+    void attachLine(Channel c, Line* line);
+    // how the receiver takes a character apart; no bit time while it is off or has no clock
+    struct ReceiverFormat {
+        Tick bit;
+        unsigned dataBits;
+        bool parity, even;
+    };
+    ReceiverFormat receiverFormat(Channel c) const;
+    // a character taken from RxD with its parity bit above the data, a break's start and end, and /CTS (true: low)
+    void lineCharacter(Channel c, uint8_t character, bool parityError, bool framingError);
+    void lineBreak(Channel c, bool on);
+    void clearToSend(Channel c, bool asserted);
 
     // --- inspection ---------------------------------------------------------
     uint8_t writeRegister(Channel c, unsigned n) const;
@@ -180,6 +216,8 @@ public:
     bool interruptPending() const;
     // one channel's share of INT, behind MIE
     bool channelInterruptPending(Channel c) const;
+    // for a board that takes each channel's interrupt apart
+    void onInterruptChange(std::function<void()> f) { interruptChanged_ = std::move(f); }
     unsigned resetCount() const { return resetCount_; }
     // characters and frames sent
     unsigned long long charactersSent(Channel c) const { return port_[c].charactersSent; }
@@ -222,6 +260,10 @@ private:
         unsigned missedExternalStatus = 0;
         unsigned pointer = 0;
         bool dcd = false;              ///< the live pin
+        bool cts = false;              ///< /CTS low
+        bool lineLow = false;          ///< a break at RxD
+        Line* line = nullptr;
+        uint8_t linePins = 0;          ///< wr5's outputs as last told to it
         bool externalStatusPending = false;
         bool externalStatusLatched = false;
         uint8_t latchedRr0 = 0;  // RR0 when the latch closed
@@ -272,6 +314,8 @@ private:
     uint8_t readControl(Channel c);
     void enhancedAccess(BusCycle& cycle, Channel c, bool dataPort);
     void notBuilt(const std::string& what) { if (notBuilt_) notBuilt_(what); }
+    std::function<void(Channel, bool)> markingChanged_;
+    bool wasMarking_[2] = {true, true};
     void applyCommand(Channel c, uint8_t value);
     void channelReset(Channel c);
     void resetPort(Port& p);
@@ -302,7 +346,10 @@ private:
     void scheduleZeroCount(Channel c);
     void zeroCount(Channel c, uint64_t generation);
 
-    void receive(Channel c, uint8_t character);
+    void receive(Channel c, uint8_t character, uint8_t status = 0);
+    Tick clockedBitTicks(Channel c, unsigned source) const;
+    void tellLine(Channel c);
+    static bool parityBit(const Port& p, unsigned data);
     uint8_t readData(Channel c);
     bool rxInterruptPending(const Port& p) const;
     bool specialConditionPending(const Port& p) const;
@@ -312,6 +359,7 @@ private:
     Port port_[2];
     uint8_t wr9_ = 0;                  ///< "Only one WR9 exists in the SCC"
     Signal* interrupt_ = nullptr;
+    std::function<void()> interruptChanged_;
     int interruptDriver_ = 0;
     unsigned resetCount_ = 0;
     Scheduler* scheduler_ = nullptr;

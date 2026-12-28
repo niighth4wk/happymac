@@ -48,6 +48,9 @@ public:
     size_t size() const { return data_.size(); }
     uint8_t* data() { return data_.data(); }
     const uint8_t* data() const { return data_.data(); }
+    uint8_t* lineAt(Address a, bool) override {
+        return size_t(a) + kLineBytes <= data_.size() ? &data_[a] : nullptr;
+    }
 
     void access(BusCycle& c, Address a) override {
         if (a + c.size > data_.size()) return;  // not ours; leave pending
@@ -75,6 +78,9 @@ public:
 
     size_t size() const { return data_.size(); }
     const uint8_t* data() const { return data_.data(); }
+    uint8_t* lineAt(Address a, bool write) override {
+        return !write && size_t(a) + kLineBytes <= data_.size() ? &data_[a] : nullptr;
+    }
     // program the part, such as a station address prom
     void program(std::vector<uint8_t> image) { data_ = std::move(image); }
 

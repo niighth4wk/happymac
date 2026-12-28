@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "happymac/machines/machine_profile.hpp"
@@ -23,8 +24,18 @@ struct Experimental {
     // a faster processor while the machine's time keeps the host's
     bool fasterProcessor = false;
 
-    bool any() const { return memoryOverride || displayCard || fasterProcessor; }
+    // a powerpc 603, 604 or 750 without its caches, pipeline and branch prediction worked out:
+    // programs compute the same, each run of instructions in a fixed estimate of its time
+    bool estimatedTiming = false;
+
+    bool any() const { return memoryOverride || displayCard || fasterProcessor || estimatedTiming; }
 };
+
+// a 603, 604 or 750, whose cores have it
+inline bool offersEstimatedTiming(const MachineProfile& p) {
+    const std::string_view processor = p.processor;
+    return processor.find("PowerPC") != processor.npos && processor.find("601") == processor.npos;
+}
 
 // one switch as the interface shows it; the list is the one place
 struct ExperimentalFeature {
@@ -52,6 +63,12 @@ inline const std::vector<ExperimentalFeature>& experimentalFeatures() {
             // each instruction costs a fraction of its cycles' time
             "Runs the processor faster than intended without simply speeding up the machine like what Turbo mode does, use this option if you encounter repeated keyboard inputs and issues in Turbo mode.",
             &Experimental::fasterProcessor,
+        },
+        {
+            "Estimated processor timing",
+            // the caches and the pipeline are left out
+            "Estimates how long the processor's instructions take instead of working it out exactly. The machine is much lighter to run and keeps its real speed on more computers, but programs that measure the processor may give slightly different results.",
+            &Experimental::estimatedTiming,
         },
     };
     return kFeatures;
@@ -150,6 +167,66 @@ inline const std::vector<ExperimentalMachine>& experimentalMachines() {
         },
         {
             MachineKind::MacintoshPowerBook190cs,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook5300,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook5300cs,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook5300c,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook5300ce,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBookDuo2300c,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400cs_117,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400c_117,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400cs_133,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400c_133,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400cs_166,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook1400c_166,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook3400c_180,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook3400c_200,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBook3400c_240,
+            {"A custom Power Manager mask ROM written specifically for the emulator."},
+        },
+        {
+            MachineKind::MacintoshPowerBookG3,
             {"A custom Power Manager mask ROM written specifically for the emulator."},
         },
     };

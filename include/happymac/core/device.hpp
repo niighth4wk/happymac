@@ -46,6 +46,15 @@ public:
     enum class Storage : uint8_t { None, ReadWrite, ReadOnly };
     Storage storage() const { return storage_; }
 
+    // the sixteen bytes at a line's address when plain storage, else nullptr;
+    // asked at every access, so a moving decoder tells nobody
+    static constexpr unsigned kLineBytes = 16;
+    virtual uint8_t* lineAt(Address deviceAddress, bool write) {
+        (void)deviceAddress;
+        (void)write;
+        return nullptr;
+    }
+
 protected:
     Storage storage_ = Storage::None;
 };

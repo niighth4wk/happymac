@@ -65,6 +65,7 @@
 
 #include "frontend_common.hpp"
 #include "emulation_thread.hpp"
+#include "busy_window.hpp"
 
 #include "happymac/hfs/hfs_disk.hpp"
 #include "happymac/hfs/hfs_icons.hpp"
@@ -514,9 +515,7 @@ inline QColor darkened(QColor c) {
 
 // --- the 256-colour screen (Color Manager MakeITable, Color2Index) ---
 
-// the standard 8-bit colour nearest a colour, as color quickdraw picks it: a
-// 4-bit-per-channel inverse table filled breadth first from each entry's own
-// cell, white then black then the rest in order, neighbours by blue, green, red
+// the nearest standard 8-bit colour, by color quickdraw's 4-bit inverse table
 inline uint8_t screenIndex(const QRgba64& c) {
     constexpr int kRes = 4, kCells = 1 << kRes;
     static const std::vector<uint8_t> table = [] {
@@ -642,9 +641,7 @@ inline QImage shallowImage(const uint8_t* bits, int size, const IconInk& ink) {
     return img;
 }
 
-// an open item's icon, the icon utilities' open transform (IconUtils.c): the
-// mask's outline and a 25% pattern inside, in the label's colour (else black)
-// on $CCCCFF, which the source hard-codes; black on white in black and white
+// an open item's icon: the outline and a 25% pattern in the label's colour (IconUtils.c)
 inline QImage openImage(const QImage& icon, bool selected, QColor ink) {
     const int w = icon.width(), h = icon.height();
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && qAlpha(icon.pixel(x, y)); };
@@ -967,11 +964,8 @@ inline QColor frameColourOf(const QWidget* w) {
     return colourShown() && !w->window()->isActiveWindow() ? tint::kInactiveFrame : QColor(Qt::black);
 }
 
-// a scroll bar drawn as system 7 draws one, in colour or black and white; its
-// thumb and clicks are its own, as the control manager's are: a 16-pixel thumb
-// placed by the value along the track between the arrows, arrows and page
-// areas repeating while held, and the thumb dragged as a dotted outline that
-// sets the value when let go (IM I-323, TrackControl)
+// a system 7 scroll bar: a 16-pixel thumb, repeating arrows and pages,
+// the thumb dragged as an outline (IM I-323, TrackControl)
 class ClassicScrollBar : public QScrollBar {
 public:
     ClassicScrollBar(Qt::Orientation o, QWidget* parent) : QScrollBar(o, parent) {
@@ -1863,10 +1857,8 @@ inline void IconView::sortItems(std::vector<Item*>& out, int key) {
 }
 
 inline void IconView::layoutList() {
-    // rows from the top in the view's order; columns from the window's
-    // edge, which is one pixel left of this view
-    // an open folder's items are 24 in a level, and the deepest level shown
-    // moves every column right of the names as far (measured)
+    // rows in the view's order, columns from the window's edge;
+    // an open folder's items are 24 in a level (measured)
     const QFontMetrics fm(labelFont());
     int deepest = 0;
     for (const Item& it : items_) deepest = std::max(deepest, it.depth);
@@ -1885,10 +1877,7 @@ inline void IconView::layoutList() {
     resize(std::max(view.width(), contents_.width()), std::max(view.height(), contents_.height()));
 }
 
-// a folder's disclosure triangle, pointing right, or down when open: a black
-// outline round a checkerboard of white and the window's lilac (measured, gamma undone)
-// a list's triangle: a colour icon of white, $9999FF and black whose every
-// colour takes a label's tint, as a 'cicn''s does; never darkened (measured)
+// a list's disclosure triangle, right or down when open, tinted by the label (measured)
 inline void drawTriangle(QPainter& p, QPoint at, bool open, const QColor& label = QColor()) {
     constexpr int kHalf = 5;
     QColor white = Qt::white, dot(0x99, 0x99, 0xFF);
@@ -2111,9 +2100,8 @@ inline void IconView::selectAll() {
 inline void IconView::cleanUp(int key) {
     if (list_) return;
     if (key < (kViewByName >> 8)) {
-        // the finder's clean up (measured): items on a grid point stay; the
-        // others, in name order, go to the nearest point, a tie upward and
-        // leftward; one whose point is taken goes a cell up, else down, left, right
+        // the finder's clean up (measured): items on a grid point stay, the rest go by name
+        // to the nearest point, else a cell up, down, left or right
         const int cw = small_ ? kSmallCellWidth : kCellWidth, ch = small_ ? kSmallCellHeight : kCellHeight;
         auto floorDiv = [](int n, int d) { return n >= 0 ? n / d : -((-n + d - 1) / d); };
         auto nearest = [&](int x, int c) { return floorDiv(2 * x + c - 1, 2 * c) * c; };
@@ -2865,11 +2853,14 @@ inline void DiskBrowser::open(QWidget* parent, const QString& path, InUse inUse)
         QMessageBox::warning(parent, "Disk Browser", QString("%1 could not be opened.").arg(QDir::toNativeSeparators(path)));
         return;
     }
-    const QByteArray bytes = f.readAll();
     f.close();
     std::string why;
-    auto file = happymac::hfs::DiskFile::fromBytes(path.toStdString(),
-                                                   std::vector<uint8_t>(bytes.begin(), bytes.end()), &why);
+    auto file = whileShowing(parent, busyText("Opening", path), [&] {
+        QFile in(path);
+        const QByteArray bytes = in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
+        return happymac::hfs::DiskFile::fromBytes(path.toStdString(),
+                                                  std::vector<uint8_t>(bytes.begin(), bytes.end()), &why);
+    });
     if (!file) {
         QMessageBox::warning(parent, "Disk Browser", QString::fromStdString(why));
         return;

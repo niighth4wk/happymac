@@ -276,9 +276,14 @@ public:
         if (pram)
             for (unsigned i = 0; i < 256; ++i) pmgr_.setParameterRam(i, pram[i]);
     }
-    uint8_t batteryParameterRam(unsigned i) const { return pmgr_.parameterRam(i); }
-    uint32_t batterySeconds() const { return pmgr_.seconds(); }
+    uint8_t batteryParameterRam(unsigned i) { return pmgr_.parameterRam(i); }
+    uint32_t batterySeconds() { return pmgr_.seconds(); }
 
+    // the power manager's running ahead, exact, for speed
+    void setMicrocontrollerRunAhead(bool on) {
+        pmgr_.setRunAhead(on);
+        adbWire_.setQuiet(on);
+    }
     // the power adapter: port G bit 6
     void setChargerConnected(bool in) {
         runBattery();
@@ -289,6 +294,7 @@ public:
     // the main battery pack; the 150's is its nicad pack
     void setBatteryFitted(bool fitted) {
         runBattery();
+        pmgr_.inputChanged();  // the 150's pack shows on port D
         if (board_ == Board::PowerBook150) pack150_.setFitted(fitted);
         else battery_.setFitted(fitted);
     }
@@ -333,6 +339,7 @@ public:
     void fitIdeDisk(std::vector<uint8_t> blocks, AtaDisk::Identity identity) {
         if (board_ != Board::PowerBook150) return;
         ideDisk_ = std::make_unique<AtaDisk>("IDE disk", std::move(blocks), std::move(identity));
+        ideDisk_->attachClock(machine_.scheduler(), machine_.clock().masterRate());
         ideInterface_.drive = ideDisk_.get();
         ideDisk_->onInterrupt([this](bool asserted) {
             ideInterrupt_ = asserted;
@@ -628,7 +635,10 @@ private:
         msc_.firstRegisterWritten = [this] { updateCoprocessor(); };
         pmReqLine_.observe([this](bool) { pmgr_.pinsChanged(); });
         // asleep, the msc waits for the power manager's interrupt (DN)
-        pmIntLine_.observe([this](bool level) { if (!level && sleeping_) napInterrupt(); });
+        pmIntLine_.observe([this](bool level) {
+            pmgr_.inputChanged();
+            if (!level && sleeping_) napInterrupt();
+        });
 
         DuoPowerManager::Pins pins;
         pins.portLevel = [this](unsigned port) { return pmgrPortLevel(port); };
@@ -661,6 +671,7 @@ private:
         pins.adbLevel = [this] { return adbLine_.level(); };
         adbLine_.observe([this](bool) { pmgr_.adbLineChanged(); });
         pmgr_.setPins(pins);
+        setMicrocontrollerRunAhead(true);
         // the 150's image drives PG7 and PI6 without direction bits
         if (board_ == Board::PowerBook150) {
             pmgr_.addFixedOutputs(DuoPowerManager::kG, 0x80);
@@ -1125,11 +1136,18 @@ private:
 
         void access(BusCycle& c, Address a) override {
             if (c.kind == AccessKind::InterruptAck) return;
-            const unsigned large = (configuration && (*configuration & kLargeLayout)) ? 1u : 0u;
-            const unsigned mb = unsigned(a / kMegabyte);
-            const int64_t at = mb < kWindowMegabytes ? window[large][mb] : kNothing;
+            const int64_t at = megabyteAt(a);
             if (at == kNothing) { nothingFitted->access(c, a); return; }
             ram->access(c, Address(at) + (a & (kMegabyte - 1)));
+        }
+        uint8_t* lineAt(Address a, bool write) override {
+            const int64_t at = megabyteAt(a);
+            return at == kNothing ? nullptr : ram->lineAt(Address(at) + (a & (kMegabyte - 1)), write);
+        }
+        int64_t megabyteAt(Address a) const {
+            const unsigned large = (configuration && (*configuration & kLargeLayout)) ? 1u : 0u;
+            const unsigned mb = unsigned(a / kMegabyte);
+            return mb < kWindowMegabytes ? window[large][mb] : kNothing;
         }
     };
 
@@ -1211,7 +1229,7 @@ private:
     int adbDriver_ = 0;
     // the dock port's adb devices; undocked, none
     AdbWire adbWire_{machine_, adbLine_};
-    AdbKeyboard adbKeyboard_;
+    AdbKeyboard adbKeyboard_{AdbKeyboard::kStandard};
     AdbMouse adbMouse_;
     int pmAckDriver_ = 0, pmReqDriver_ = 0, pmIntDriver_ = 0;
     // system power: high while port G bit 5 is low

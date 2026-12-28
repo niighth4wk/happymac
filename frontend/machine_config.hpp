@@ -145,6 +145,56 @@ inline constexpr ModelListing kModelListings[] = {
     {MachineKind::PowerMacintosh7100_80, "Power Macintosh family", "1995"},
     {MachineKind::PowerMacintosh8100_100, "Power Macintosh family", "1995"},
     {MachineKind::PowerMacintosh8100_110, "Power Macintosh family", "1994"},
+    {MachineKind::WorkgroupServer9150_80, "Workgroup Server family", "1994"},
+    {MachineKind::WorkgroupServer9150_120, "Workgroup Server family", "1995"},
+    // 1995: its developer note
+    {MachineKind::PowerMacintosh5200_75, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh6200_75, "Power Macintosh family", "1995"},
+    // 1995: apple's specifications, introduced 8 august 1995
+    {MachineKind::PowerMacintosh7200_75, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh7200_90, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh9500_120, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh9500_132, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh7500_100, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh8500_120, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh8500_132, "Power Macintosh family", "1995"},
+    {MachineKind::PowerMacintosh8500_150, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh7600_200, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh7300_166, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh7300_180, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh7300_200, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh8500_180, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh8600_200, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh8600_250, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh8600_300, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh9500_150, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh9500_200, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh9600_200, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh9600_300, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh9600_350, "Power Macintosh family", "1997"},
+    // 1996: their developer notes
+    {MachineKind::PowerMacintosh7600_120, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh7600_132, "Power Macintosh family", "1996"},
+    // 1996: apple's specifications, introduced 15 april and 1 october 1996
+    {MachineKind::PowerMacintosh5260_100, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh5260_120, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh5400_100, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh5400_120, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh6400_180, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh6400_200, "Power Macintosh family", "1996"},
+    {MachineKind::PowerMacintosh5500_225, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh5500_250, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh6500_225, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh6500_250, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh6500_275, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh6500_300, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintosh4400_200, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintoshG3_233, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintoshG3_266, "Power Macintosh family", "1997"},
+    {MachineKind::PowerMacintoshG3_300, "Power Macintosh family", "1998"},
+    {MachineKind::PowerMacintoshG3_333, "Power Macintosh family", "1998"},
+    {MachineKind::PowerMacintoshG3AllInOne_233, "Power Macintosh family", "1998"},
+    {MachineKind::PowerMacintoshG3AllInOne_266, "Power Macintosh family", "1998"},
     // other: the twiggy prototype, never sold; 1983, from the user
     {MachineKind::MacintoshTwiggy, "Other", "1983"},
     // the macintosh tv, its own line; 1993, from the user
@@ -174,6 +224,22 @@ inline constexpr ModelListing kModelListings[] = {
     // 1995: its DN and rom (august 1995); experimental as the 150
     {MachineKind::MacintoshPowerBook190, "Experimental", "1995"},
     {MachineKind::MacintoshPowerBook190cs, "Experimental", "1995"},
+    {MachineKind::MacintoshPowerBook5300, "Experimental", "1995"},
+    {MachineKind::MacintoshPowerBook5300cs, "Experimental", "1995"},
+    {MachineKind::MacintoshPowerBook5300c, "Experimental", "1995"},
+    {MachineKind::MacintoshPowerBook5300ce, "Experimental", "1995"},
+    {MachineKind::MacintoshPowerBookDuo2300c, "Experimental", "1995"},
+    // october 1996, and 1997 for the 133 MHz models (service source)
+    {MachineKind::MacintoshPowerBook1400cs_117, "Experimental", "1996"},
+    {MachineKind::MacintoshPowerBook1400c_117, "Experimental", "1996"},
+    {MachineKind::MacintoshPowerBook1400cs_133, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook1400c_133, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook1400cs_166, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook1400c_166, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook3400c_180, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook3400c_200, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBook3400c_240, "Experimental", "1997"},
+    {MachineKind::MacintoshPowerBookG3, "Experimental", "1997"},
 };
 
 // the cuda firmware a model's settings name, or null
@@ -201,7 +267,55 @@ inline const char* cudaFirmware(MachineKind kind) {
     case MachineKind::PowerMacintosh7100_80:
     case MachineKind::PowerMacintosh8100_100:
     case MachineKind::PowerMacintosh8100_110:
+    case MachineKind::WorkgroupServer9150_80:
+    case MachineKind::WorkgroupServer9150_120:
+    case MachineKind::PowerMacintosh5200_75:
+    case MachineKind::PowerMacintosh6200_75:
+    case MachineKind::PowerMacintosh5260_100:
+    case MachineKind::PowerMacintosh5260_120:
+    case MachineKind::PowerMacintosh7200_75:
+    case MachineKind::PowerMacintosh7200_90:
+    case MachineKind::PowerMacintosh9500_120:
+    case MachineKind::PowerMacintosh9500_132:
+    case MachineKind::PowerMacintosh7500_100:
+    case MachineKind::PowerMacintosh7600_120:
+    case MachineKind::PowerMacintosh7600_132:
+    case MachineKind::PowerMacintosh8500_120:
+    case MachineKind::PowerMacintosh8500_132:
+    case MachineKind::PowerMacintosh8500_150:
+    case MachineKind::PowerMacintosh7600_200:
+    case MachineKind::PowerMacintosh7300_166:
+    case MachineKind::PowerMacintosh7300_180:
+    case MachineKind::PowerMacintosh7300_200:
+    case MachineKind::PowerMacintosh8500_180:
+    case MachineKind::PowerMacintosh8600_200:
+    case MachineKind::PowerMacintosh8600_250:
+    case MachineKind::PowerMacintosh8600_300:
+    case MachineKind::PowerMacintosh9500_150:
+    case MachineKind::PowerMacintosh9500_200:
+    case MachineKind::PowerMacintosh9600_200:
+    case MachineKind::PowerMacintosh9600_300:
+    case MachineKind::PowerMacintosh9600_350:
+    case MachineKind::PowerMacintosh5400_100:
+    case MachineKind::PowerMacintosh5400_120:
+    case MachineKind::PowerMacintosh6400_180:
+    case MachineKind::PowerMacintosh6400_200:
+    case MachineKind::PowerMacintosh5500_225:
+    case MachineKind::PowerMacintosh5500_250:
+    case MachineKind::PowerMacintosh6500_225:
+    case MachineKind::PowerMacintosh6500_250:
+    case MachineKind::PowerMacintosh6500_275:
+    case MachineKind::PowerMacintosh6500_300:
+    case MachineKind::PowerMacintosh4400_200:
         return "341S0788, Cuda 2.37";
+    // its firmware reads the dimms' presence eeproms (gossamer schematic sheet 16)
+    case MachineKind::PowerMacintoshG3_233:
+    case MachineKind::PowerMacintoshG3_266:
+    case MachineKind::PowerMacintoshG3_300:
+    case MachineKind::PowerMacintoshG3_333:
+    case MachineKind::PowerMacintoshG3AllInOne_233:
+    case MachineKind::PowerMacintoshG3AllInOne_266:
+        return "341S0060, Cuda 2.40";
     default:
         return nullptr;
     }
@@ -219,9 +333,91 @@ constexpr bool everyModelHasAYear() {
 static_assert(everyModelHasAYear(),
               "ERROR! MachineProfile must require a kModelListings entry containing a release year.");
 
+// --- one model sold at several processor speeds ---
+
+// one entry in the lists; each speed is still a machine of its own
+struct SpeedFamily {
+    struct Speed {
+        MachineKind kind;
+        unsigned mhz;  // as sold; slowest first
+    };
+    const char* name;
+    std::vector<Speed> speeds;
+};
+
+inline const std::vector<SpeedFamily>& speedFamilies() {
+    static const std::vector<SpeedFamily> kFamilies = {
+        {"Power Macintosh 6100", {{MachineKind::PowerMacintosh6100, 60}, {MachineKind::PowerMacintosh6100_66, 66}}},
+        {"Power Macintosh 7100", {{MachineKind::PowerMacintosh7100, 66}, {MachineKind::PowerMacintosh7100_80, 80}}},
+        {"Power Macintosh 8100", {{MachineKind::PowerMacintosh8100, 80}, {MachineKind::PowerMacintosh8100_100, 100},
+                                  {MachineKind::PowerMacintosh8100_110, 110}}},
+        {"Workgroup Server 9150", {{MachineKind::WorkgroupServer9150_80, 80},
+                                   {MachineKind::WorkgroupServer9150_120, 120}}},
+        {"Power Macintosh 7200", {{MachineKind::PowerMacintosh7200_75, 75}, {MachineKind::PowerMacintosh7200_90, 90}}},
+        {"Power Macintosh 7600", {{MachineKind::PowerMacintosh7600_120, 120},
+                                  {MachineKind::PowerMacintosh7600_132, 132}, {MachineKind::PowerMacintosh7600_200, 200}}},
+        {"Power Macintosh 7300", {{MachineKind::PowerMacintosh7300_166, 166}, {MachineKind::PowerMacintosh7300_180, 180},
+                                  {MachineKind::PowerMacintosh7300_200, 200}}},
+        {"Power Macintosh 8500", {{MachineKind::PowerMacintosh8500_120, 120}, {MachineKind::PowerMacintosh8500_132, 132},
+                                  {MachineKind::PowerMacintosh8500_150, 150}, {MachineKind::PowerMacintosh8500_180, 180}}},
+        {"Power Macintosh 9500", {{MachineKind::PowerMacintosh9500_120, 120},
+                                  {MachineKind::PowerMacintosh9500_132, 132}, {MachineKind::PowerMacintosh9500_150, 150},
+                                  {MachineKind::PowerMacintosh9500_200, 200}}},
+        {"Power Macintosh 8600", {{MachineKind::PowerMacintosh8600_200, 200}, {MachineKind::PowerMacintosh8600_250, 250},
+                                  {MachineKind::PowerMacintosh8600_300, 300}}},
+        {"Power Macintosh 9600", {{MachineKind::PowerMacintosh9600_200, 200}, {MachineKind::PowerMacintosh9600_300, 300},
+                                  {MachineKind::PowerMacintosh9600_350, 350}}},
+        {"Power Macintosh 5260", {{MachineKind::PowerMacintosh5260_100, 100},
+                                  {MachineKind::PowerMacintosh5260_120, 120}}},
+        {"Power Macintosh 5400", {{MachineKind::PowerMacintosh5400_100, 100},
+                                  {MachineKind::PowerMacintosh5400_120, 120}}},
+        {"Power Macintosh 6400", {{MachineKind::PowerMacintosh6400_180, 180},
+                                  {MachineKind::PowerMacintosh6400_200, 200}}},
+        {"Power Macintosh 5500", {{MachineKind::PowerMacintosh5500_225, 225},
+                                  {MachineKind::PowerMacintosh5500_250, 250}}},
+        {"Power Macintosh 6500", {{MachineKind::PowerMacintosh6500_225, 225}, {MachineKind::PowerMacintosh6500_250, 250},
+                                  {MachineKind::PowerMacintosh6500_275, 275}, {MachineKind::PowerMacintosh6500_300, 300}}},
+        {"Power Macintosh G3", {{MachineKind::PowerMacintoshG3_233, 233}, {MachineKind::PowerMacintoshG3_266, 266},
+                                {MachineKind::PowerMacintoshG3_300, 300}, {MachineKind::PowerMacintoshG3_333, 333}}},
+        {"Power Macintosh G3 All-in-one", {{MachineKind::PowerMacintoshG3AllInOne_233, 233},
+                                           {MachineKind::PowerMacintoshG3AllInOne_266, 266}}},
+        {"Macintosh PowerBook 1400cs", {{MachineKind::MacintoshPowerBook1400cs_117, 117},
+                                        {MachineKind::MacintoshPowerBook1400cs_133, 133},
+                                        {MachineKind::MacintoshPowerBook1400cs_166, 166}}},
+        {"Macintosh PowerBook 1400c", {{MachineKind::MacintoshPowerBook1400c_117, 117},
+                                       {MachineKind::MacintoshPowerBook1400c_133, 133},
+                                       {MachineKind::MacintoshPowerBook1400c_166, 166}}},
+        {"Macintosh PowerBook 3400c", {{MachineKind::MacintoshPowerBook3400c_180, 180},
+                                       {MachineKind::MacintoshPowerBook3400c_200, 200},
+                                       {MachineKind::MacintoshPowerBook3400c_240, 240}}},
+    };
+    return kFamilies;
+}
+
+// the family this model is a speed of, or null
+inline const SpeedFamily* speedFamily(MachineKind kind) {
+    for (const SpeedFamily& f : speedFamilies())
+        for (const SpeedFamily::Speed& s : f.speeds)
+            if (s.kind == kind) return &f;
+    return nullptr;
+}
+inline const SpeedFamily* speedFamily(const QString& modelId) {
+    const MachineProfile* p = happymac::profileForId(modelId.toStdString());
+    return p ? speedFamily(p->kind) : nullptr;
+}
+// the model itself, or another speed of it
+inline bool sameModelLine(const QString& a, const QString& b) {
+    return a == b || (speedFamily(a) != nullptr && speedFamily(a) == speedFamily(b));
+}
+// the slowest speed stands for the family in a list
+inline bool listedAsAnotherSpeed(MachineKind kind) {
+    const SpeedFamily* f = speedFamily(kind);
+    return f && f->speeds.front().kind != kind;
+}
+
 // "(1987) Macintosh II"; experimental models under their own heading
-inline QString modelLabel(const MachineProfile& p) {
-    QString label = QString::fromLatin1(p.name);
+inline QString modelLabel(const MachineProfile& p, const char* name = nullptr) {
+    QString label = QString::fromLatin1(name ? name : p.name);
     for (const ModelListing& m : kModelListings)
         if (m.kind == p.kind && m.year[0] != '\0')
             label = QString("(%1) %2").arg(QString::fromLatin1(m.year), label);
@@ -261,6 +457,7 @@ struct MachineConfig {
     static constexpr const char* kLockName = "machine.lock";
     // the manager asks a running machine to open its settings with this file
     static constexpr const char* kSettingsRequestName = "settings.request";
+    static constexpr const char* kFrontRequestName = "front.request";
     static constexpr const char* kParameterRamName = "parameter-ram.bin";
 
     QString folder;  // absolute path of the machine's folder
@@ -281,6 +478,10 @@ struct MachineConfig {
     // the duo dock's rom, or empty; its vram simm and 68882
     QString dock;
     bool dockVramSimm = false;
+    // the vram expansion card's rom, or empty; its simms and its monitor
+    QString vramCard;
+    bool vramCardSimms = false;
+    QString vramCardMonitor;
     bool dockFpu = false;
     QString ethernetAddress;
     // the pds card's own address when the board has an ethernet port too
@@ -294,6 +495,11 @@ struct MachineConfig {
     bool fpuCard = false;  // an MC68882 card, where offered
     bool parity = false;   // the parity chip and 9-bit simms, where offered
     bool cacheSimm = false; // the l2 cache simm, where offered
+    QString videoInput;     // "", "bars", "pal-bars", "file" or "camera"
+    QString videoInputFile;                          // a picture or a movie
+    QString videoInputCamera, videoInputCameraName;  // the system's id for it, and its name
+    bool videoInputPal = false;                      // a file's or camera's signal
+    bool television = false; // one on the video output
     bool pagedMmu = false; // an MC68851 in the ii's amu socket
     // the clock: from the host at each start, or kept as its offset from it
     bool clockFromHost = true;
@@ -309,7 +515,9 @@ struct MachineConfig {
     bool lc040 = false;  // an MC68LC040, where offered
     bool ethernetFitted = true;  // the board's ethernet, where optional
     bool videoCard = false;  // the optional external video card
+    bool avCard = false;     // a power macintosh g3's audio/video card
     bool commSlotEthernet = false;  // an ethernet card in the comm slot
+    bool modemEthernet = false;     // the ethernet and modem card in a powerbook's expansion slot
     unsigned long long videoRamBytes = 0;  // vram fitted in simms; 0: soldered only
     QString monitor;  // a profile monitor's name; empty: the first
     int brightness = 255;  // a backlit panel's slider, 0-255
@@ -317,6 +525,8 @@ struct MachineConfig {
     bool headphones = false;  // a plug in the sound out jack
     // the scsi cable: 1 to kCables, or 0; and the hdi-30 disk adapter
     unsigned scsiCable = 0;
+    // the serial ports' cables: 1 to kCables, or 0
+    unsigned modemCable = 0, printerCable = 0;
     bool scsiDiskAdapter = false;
 
     // --- floppy drives ---
@@ -362,6 +572,8 @@ struct MachineConfig {
     std::vector<CdRomDrive> cdromDrives;
     // whether a drive is in the bay
     bool inBay(const CdRomDrive& d) const { return d.internal && profile().hasCdRom; }
+    // the bay's drive on the ide cable takes no scsi id
+    bool onIde(const CdRomDrive& d) const { return inBay(d) && profile().ideCdRom(); }
     bool sameCdRomDrives(const MachineConfig& o) const {
         if (cdromDrives.size() != o.cdromDrives.size()) return false;
         for (size_t i = 0; i < cdromDrives.size(); ++i)
@@ -400,6 +612,8 @@ struct MachineConfig {
     bool fasterProcessor = false;
     // the faster processor's multiplier
     unsigned processorMultiplier = 2;
+    // a powerpc 603, 604 or 750's; no other machine has it
+    bool estimatedTiming = false;
     // the faster processor's translated blocks (a powerpc machine's); they change no result
     bool translatedBlocks = true;
     static constexpr unsigned kMinProcessorMultiplier = 2;
@@ -466,6 +680,7 @@ struct MachineConfig {
         e.memoryOverride = memoryOverride;
         e.displayCard = displayCard;
         e.fasterProcessor = fasterProcessor;
+        e.estimatedTiming = estimatedTiming && happymac::offersEstimatedTiming(profile());
         return e;
     }
 
@@ -502,6 +717,12 @@ struct MachineConfig {
     QString effectivePanelRom() const { return profile().panelDeclarationRom ? panelRom : QString(); }
     // the duo dock's rom, where the model docks
     QString effectiveDock() const { return profile().dockOption ? dock : QString(); }
+    QString effectiveVramCard() const { return profile().vramExpansionCard ? vramCard : QString(); }
+    const Monitor* effectiveVramCardMonitor() const {
+        for (const Monitor* m : happymac::kHpvMonitors)
+            if (vramCardMonitor == QString::fromLatin1(m->name)) return m;
+        return happymac::kHpvMonitors[0];
+    }
     bool effectiveDockVramSimm() const { return !effectiveDock().isEmpty() && dockVramSimm; }
     bool effectiveDockFpu() const { return !effectiveDock().isEmpty() && dockFpu; }
     // the board's ethernet: always where built in, else as set
@@ -510,7 +731,8 @@ struct MachineConfig {
                commSlotCard();
     }
     // a comm slot ethernet card counts as the board's
-    bool commSlotCard() const { return profile().commSlotEthernet && commSlotEthernet; }
+    bool commSlotCard() const { return profile().commSlotEthernet && (commSlotEthernet || modemCard()); }
+    bool modemCard() const { return profile().takesModemEthernet() && modemEthernet; }
     // an ethernet port on the board or a card
     bool hasEthernet() const { return boardEthernet() || !effectivePdsCard().isEmpty(); }
     // a new station address: 00:05:02 and three random bytes
@@ -547,6 +769,11 @@ struct MachineConfig {
         return QStringLiteral("Slots/card%1").arg(slot, 1, 16).toUpper();
     }
     // the cards to fit: offered slots with a rom chosen
+    static constexpr unsigned kFirstPciSlot = 0xA, kLastSlot = 0xF;
+    // a pci slot's name on the board: A1, B1, C1, D2, E2, F2
+    static QString pciSlotName(unsigned slot) {
+        return QString(QChar('A' + int(slot - kFirstPciSlot))) + (slot - kFirstPciSlot < 3 ? "1" : "2");
+    }
     QMap<unsigned, QString> effectiveSlotCards() const {
         QMap<unsigned, QString> out;
         const MachineProfile& p = profile();
@@ -554,6 +781,8 @@ struct MachineConfig {
             const unsigned slot = p.nuBusCardSlots[i];
             if (!slotCards.value(slot).isEmpty()) out[slot] = slotCards.value(slot);
         }
+        for (unsigned slot = kFirstPciSlot; slot < kFirstPciSlot + p.pciSlotCount; ++slot)
+            if (!slotCards.value(slot).isEmpty()) out[slot] = slotCards.value(slot);
         return out;
     }
 
@@ -573,7 +802,7 @@ struct MachineConfig {
         rom = s.value("Machine/rom").toString();
         declarationRom = s.value("Machine/declarationRom").toString();
         slotCards.clear();
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot) {
+        for (unsigned slot = 0x9; slot <= kLastSlot; ++slot) {
             const QString rom = s.value(slotKey(slot)).toString();
             if (!rom.isEmpty()) slotCards[slot] = rom;
         }
@@ -581,6 +810,9 @@ struct MachineConfig {
         panelRom = s.value("Machine/panelRom").toString();
         dock = s.value("Machine/dock").toString();
         dockVramSimm = s.value("Machine/dockVramSimm", false).toBool();
+        vramCard = s.value("Machine/vramCard").toString();
+        vramCardSimms = s.value("Machine/vramCardSimms", false).toBool();
+        vramCardMonitor = s.value("Machine/vramCardMonitor").toString();
         dockFpu = s.value("Machine/dockFpu", false).toBool();
         ethernetAddress = s.value("Machine/ethernetAddress").toString();
         pdsEthernetAddress = s.value("Machine/pdsEthernetAddress").toString();
@@ -591,19 +823,29 @@ struct MachineConfig {
         fpuCard = s.value("Machine/fpuCard", false).toBool();
         parity = s.value("Machine/parity", false).toBool();
         cacheSimm = s.value("Machine/cacheSimm", profile().cacheSimmStandard).toBool();
+        videoInput = s.value("Machine/videoInput").toString();
+        videoInputFile = s.value("Machine/videoInputFile").toString();
+        videoInputCamera = s.value("Machine/videoInputCamera").toString();
+        videoInputCameraName = s.value("Machine/videoInputCameraName").toString();
+        videoInputPal = s.value("Machine/videoInputPal", false).toBool();
+        television = s.value("Machine/television", false).toBool();
         pagedMmu = s.value("Machine/pmmu", false).toBool();
         clockFromHost = s.value("Machine/clockFromHost", true).toBool();
         clockOffset = s.value("Machine/clockOffset", 0).toLongLong();
         lc040 = s.value("Machine/lc040", false).toBool();
         ethernetFitted = s.value("Machine/ethernetFitted", true).toBool();
         videoCard = s.value("Machine/videoCard", false).toBool();
+        avCard = s.value("Machine/avCard", false).toBool();
         commSlotEthernet = s.value("Machine/commSlotEthernet", false).toBool();
+        modemEthernet = s.value("Machine/modemEthernet", false).toBool();
         videoRamBytes = s.value("Machine/videoRamBytes", 0).toULongLong();
         monitor = s.value("Machine/monitor").toString();
         brightness = s.value("Machine/brightness", 255).toInt();
         powerAdapter = s.value("Machine/powerAdapter", false).toBool();
         headphones = s.value("Machine/headphones", false).toBool();
         scsiCable = s.value("Machine/scsiCable", 0).toUInt();
+        modemCable = s.value("Machine/modemCable", 0).toUInt();
+        printerCable = s.value("Machine/printerCable", 0).toUInt();
         scsiDiskAdapter = s.value("Machine/scsiDiskAdapter", false).toBool();
         floppy = s.value("Floppy/internal").toString();
         floppyReadOnly = s.value("Floppy/readOnly", false).toBool();
@@ -679,6 +921,7 @@ struct MachineConfig {
         displayCardSlot = s.value("Experimental/displayCardSlot", 0).toUInt();
         displayCardExternal = s.value("Experimental/displayCardExternal", false).toBool();
         fasterProcessor = s.value("Experimental/fasterProcessor", false).toBool();
+        estimatedTiming = s.value("Experimental/estimatedTiming", false).toBool();
         processorMultiplier = std::clamp(
             s.value("Experimental/processorMultiplier", processorMultiplier).toUInt(),
             kMinProcessorMultiplier, kMaxProcessorMultiplier);
@@ -721,7 +964,7 @@ struct MachineConfig {
         s.setValue("Machine/model", model);
         s.setValue("Machine/rom", rom);
         s.setValue("Machine/declarationRom", declarationRom);
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot) {
+        for (unsigned slot = 0x9; slot <= kLastSlot; ++slot) {
             if (slotCards.value(slot).isEmpty())
                 s.remove(slotKey(slot));
             else
@@ -731,6 +974,10 @@ struct MachineConfig {
         else s.setValue("Machine/pdsCard", pdsCard);
         if (panelRom.isEmpty()) s.remove("Machine/panelRom");
         else s.setValue("Machine/panelRom", panelRom);
+        if (vramCard.isEmpty()) s.remove("Machine/vramCard");
+        else s.setValue("Machine/vramCard", vramCard);
+        s.setValue("Machine/vramCardSimms", vramCardSimms);
+        s.setValue("Machine/vramCardMonitor", vramCardMonitor);
         if (dock.isEmpty()) s.remove("Machine/dock");
         else s.setValue("Machine/dock", dock);
         s.setValue("Machine/dockVramSimm", dockVramSimm);
@@ -746,19 +993,29 @@ struct MachineConfig {
         s.setValue("Machine/fpuCard", fpuCard);
         s.setValue("Machine/parity", parity);
         s.setValue("Machine/cacheSimm", cacheSimm);
+        s.setValue("Machine/videoInput", videoInput);
+        s.setValue("Machine/videoInputFile", videoInputFile);
+        s.setValue("Machine/videoInputCamera", videoInputCamera);
+        s.setValue("Machine/videoInputCameraName", videoInputCameraName);
+        s.setValue("Machine/videoInputPal", videoInputPal);
+        s.setValue("Machine/television", television);
         s.setValue("Machine/pmmu", pagedMmu);
         s.setValue("Machine/clockFromHost", clockFromHost);
         s.setValue("Machine/clockOffset", clockOffset);
         s.setValue("Machine/lc040", lc040);
         s.setValue("Machine/ethernetFitted", ethernetFitted);
         s.setValue("Machine/videoCard", videoCard);
+        s.setValue("Machine/avCard", avCard);
         s.setValue("Machine/commSlotEthernet", commSlotEthernet);
+        s.setValue("Machine/modemEthernet", modemEthernet);
         s.setValue("Machine/videoRamBytes", videoRamBytes);
         s.setValue("Machine/monitor", monitor);
         s.setValue("Machine/brightness", brightness);
         s.setValue("Machine/powerAdapter", powerAdapter);
         s.setValue("Machine/headphones", headphones);
         s.setValue("Machine/scsiCable", scsiCable);
+        s.setValue("Machine/modemCable", modemCable);
+        s.setValue("Machine/printerCable", printerCable);
         s.setValue("Machine/scsiDiskAdapter", scsiDiskAdapter);
         s.setValue("Floppy/internal", floppy);
         s.setValue("Floppy/readOnly", floppyReadOnly);
@@ -820,6 +1077,7 @@ struct MachineConfig {
         s.setValue("Experimental/displayCardSlot", displayCardSlot);
         s.setValue("Experimental/displayCardExternal", displayCardExternal);
         s.setValue("Experimental/fasterProcessor", fasterProcessor);
+        s.setValue("Experimental/estimatedTiming", estimatedTiming);
         s.setValue("Experimental/processorMultiplier", processorMultiplier);
         s.setValue("Experimental/translatedBlocks", translatedBlocks);
         s.sync();
@@ -851,13 +1109,18 @@ struct MachineConfig {
         return hardDisks == before.hardDisks && hardDiskExternal == before.hardDiskExternal;
     }
 
-    // countDisks false: a running machine switches its scsi disks on and off instead
-    bool needsRestartFrom(const MachineConfig& before, bool countDisks = true) const {
+    // countDisks false: a running machine switches its scsi disks on and off instead;
+    // countMonitor false: its monitor plugs in
+    bool needsRestartFrom(const MachineConfig& before, bool countDisks = true, bool countMonitor = true) const {
         return model != before.model || rom != before.rom ||
                declarationRom != before.declarationRom ||
                effectiveSlotCards() != before.effectiveSlotCards() ||
                effectivePdsCard() != before.effectivePdsCard() ||
                effectivePanelRom() != before.effectivePanelRom() ||
+               effectiveVramCard() != before.effectiveVramCard() ||
+               (!effectiveVramCard().isEmpty() &&
+                (vramCardSimms != before.vramCardSimms ||
+                 effectiveVramCardMonitor() != before.effectiveVramCardMonitor())) ||
                effectiveDock() != before.effectiveDock() ||
                effectiveDockVramSimm() != before.effectiveDockVramSimm() ||
                effectiveDockFpu() != before.effectiveDockFpu() ||
@@ -865,19 +1128,22 @@ struct MachineConfig {
                boardEthernet() != before.boardEthernet() ||
                ethernetCable != before.ethernetCable ||
                scsiCable != before.scsiCable ||
+               modemCable != before.modemCable || printerCable != before.printerCable ||
                effectiveRam() != before.effectiveRam() ||
                parity != before.parity ||
                cacheSimm != before.cacheSimm ||
+               television != before.television ||
                pagedMmu != before.pagedMmu ||
                fpuCard != before.fpuCard ||
                lc040 != before.lc040 ||
                videoCard != before.videoCard ||
+               avCard != before.avCard ||
                (countDisks && !sameHardDisks(before)) ||
                ideDisk != before.ideDisk ||
                !sameCdRomDrives(before) ||
                bayKinds() != before.bayKinds() ||
                effectiveVideoRam() != before.effectiveVideoRam() ||
-               effectiveMonitor() != before.effectiveMonitor() ||
+               (countMonitor && effectiveMonitor() != before.effectiveMonitor()) ||
                memoryOverride != before.memoryOverride ||
                (memoryOverride && overrideMegabytes != before.overrideMegabytes) ||
                effectiveDisplayCardSlot() != before.effectiveDisplayCardSlot() ||

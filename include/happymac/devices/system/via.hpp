@@ -82,6 +82,9 @@ public:
         ddrb_ = withFixedB(ddrb_);
     }
 
+    // port B's output latch out of reset, where a chip's own via differs from the 6522
+    void setResetPortB(uint8_t level) { orb_ = resetB_ = level; }
+
     // active CA1 edges latched
     unsigned long long ca1Edges() const { return ca1Edges_; }
     // active CB1 edges latched
@@ -180,6 +183,7 @@ private:
     uint16_t t2PulseCounter_ = 0;
 
     uint8_t ora_ = 0, orb_ = 0, ddra_ = 0, ddrb_ = 0;
+    uint8_t resetB_ = 0;
     uint8_t fixedA_ = 0, fixedAOut_ = 0, fixedB_ = 0, fixedBOut_ = 0;
     uint8_t withFixedA(uint8_t v) const { return static_cast<uint8_t>((v & ~fixedA_) | fixedAOut_); }
     uint8_t withFixedB(uint8_t v) const { return static_cast<uint8_t>((v & ~fixedB_) | fixedBOut_); }

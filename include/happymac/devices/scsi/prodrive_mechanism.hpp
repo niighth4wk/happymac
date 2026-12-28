@@ -50,10 +50,8 @@ public:
 
     // a read at `now`: when each block is in the buffer
     std::vector<double> read(double now, size_t first, size_t count);
-    // the host has taken the read's block `index` off the bus at `now`; a
-    // segment is a ring, so block index + 32 cannot be read before this
-    // (5.11.6.2, appendix A). ready, from read(), is moved later if the
-    // heads had to stop for it; true if anything moved
+    // the host took the read's block `index` at `now`: block index + 32 waits for it
+    // true if `ready` moved, the heads having stopped (5.11.6.2, appendix A)
     bool taken(size_t index, double now, std::vector<double>& ready);
     // a write at `now`, data in hand: when the last block is written
     double write(double now, size_t first, size_t count);

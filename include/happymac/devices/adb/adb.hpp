@@ -112,9 +112,15 @@ protected:
 // register 2 answers the modifiers; 0 is down
 class AdbKeyboard : public AdbDevice {
 public:
-    AdbKeyboard() : AdbDevice("ADB keyboard", 2, 0x01) {}
+    // the device handler id names the keyboard (IM V p. 366)
+    enum Model : uint8_t { kStandard = 0x01, kExtended = 0x02 };
+    // the extended keyboard's other id: its right modifiers get their own codes
+    static constexpr uint8_t kRightKeysApart = 0x03;
 
-    // register 2 bits, table 8-8
+    explicit AdbKeyboard(Model model = kExtended)
+        : AdbDevice("ADB keyboard", 2, model), model_(model) {}
+
+    // register 2 bits, tables 8-8 and 8-11
     struct Modifier {
         uint8_t code;
         unsigned bit;
@@ -123,11 +129,21 @@ public:
         {0x33, 14},   // Delete
         {0x39, 13},   // Caps Lock
         {0x7F, 12},   // Reset: the power key
-        {0x3B, 11},   // Control
+        {0x36, 11},   // Control
         {0x38, 10},   // Shift
         {0x3A, 9},    // Option
         {0x37, 8},    // Command
+        {0x47, 7},    // Num Lock/Clear, the extended keyboard's
+        {0x6B, 6},    // Scroll Lock, the extended keyboard's
     };
+    // the extended keyboard's leds, 0 is lit
+    static constexpr uint8_t kLeds = 0x07;
+
+    // the right shift, option and control keys, and the left ones they answer as (table 8-9)
+    struct RightKey {
+        uint8_t code, left;
+    };
+    static constexpr RightKey kRightKeys[] = {{0x7B, 0x38}, {0x7C, 0x3A}, {0x7D, 0x36}};
 
     // the power key's code, sent in both halves (figure 8-9: "7F 7F")
     static constexpr uint8_t kPowerKey = 0x7F;
@@ -135,11 +151,13 @@ public:
     // queue a transition; false is a release
     void key(uint8_t code, bool down) {
         held_[code & 0x7Fu] = down;
-        pending_.push_back(static_cast<uint8_t>((down ? 0u : 0x80u) |
-                                                (code & 0x7Fu)));
+        pending_.push_back(static_cast<uint8_t>((down ? 0u : 0x80u) | reported(code)));
         // modifiers go to the queue and register 2
+        uint8_t modifier = static_cast<uint8_t>(code & 0x7Fu);
+        for (const RightKey& r : kRightKeys)
+            if (r.code == modifier) modifier = r.left;
         for (const Modifier& m : kModifiers) {
-            if (m.code != (code & 0x7Fu)) continue;
+            if (m.code != modifier) continue;
             if (down) modifiers_ |= (1u << m.bit);
             else modifiers_ &= ~(1u << m.bit);
         }
@@ -154,8 +172,10 @@ public:
     std::vector<uint8_t> talk(unsigned reg) override {
         if (reg == 3) return registerThree();
         if (reg == 2) {
-            // active low; reserved bits read 1
-            const uint16_t live = static_cast<uint16_t>(~modifiers_);
+            // active low; reserved bits read 1, and the standard keyboard's low byte
+            uint16_t live = static_cast<uint16_t>(~modifiers_);
+            if (model_ == kStandard) live |= 0x00FFu;
+            else live = static_cast<uint16_t>((live & ~unsigned(kLeds)) | leds_);
             return {static_cast<uint8_t>(live >> 8),
                     static_cast<uint8_t>(live & 0xFFu)};
         }
@@ -175,14 +195,21 @@ public:
         return {first, second};
     }
 
+    // a listen to register 2 changes the leds only (table 8-11)
+    void listen(unsigned reg, const std::vector<uint8_t>& data) override {
+        AdbDevice::listen(reg, data);
+        if (reg == 2 && data.size() >= 2) leds_ = data[1] & kLeds;
+    }
+
     void flush() override { pending_.clear(); }
 
     // a reset forgets reports, not held keys
     void reset() override {
         AdbDevice::reset();
         pending_.clear();
+        leds_ = kLeds;
         for (unsigned code = 0; code < held_.size(); ++code)
-            if (held_[code]) pending_.push_back(static_cast<uint8_t>(code));
+            if (held_[code]) pending_.push_back(reported(static_cast<uint8_t>(code)));
     }
 
     // held modifiers; inverted only in talk
@@ -194,9 +221,24 @@ public:
     }
 
 private:
+    // the code a key sends: a right modifier's is the left one's but under id 3
+    uint8_t reported(uint8_t code) const {
+        code &= 0x7Fu;
+        if (handler() == kRightKeysApart) return code;
+        for (const RightKey& r : kRightKeys)
+            if (r.code == code) return r.left;
+        return code;
+    }
+    // the extended keyboard knows its own two ids (IM V p. 193)
+    bool recognisesHandler(uint8_t handler) const override {
+        return model_ != kExtended || handler == kExtended || handler == kRightKeysApart;
+    }
+
     std::array<bool, 128> held_{};
     std::deque<uint8_t> pending_;
     uint16_t modifiers_ = 0;
+    uint8_t leds_ = kLeds;
+    Model model_;
 };
 
 // an adb mouse at address 3; signed relative counts

@@ -320,36 +320,6 @@ unsigned M68000::raiseAddressError(Address accessAddress, bool read,
     return kAddressErrorCycles;  // table 8-14: 50
 }
 
-// --- conditional tests ---
-
-bool M68000::testCondition(unsigned condition) const {
-    // M68000PRM table 3-19, read from its complementary pairs
-    const bool n = (s_.sr & sr::kNegative) != 0;
-    const bool z = (s_.sr & sr::kZero) != 0;
-    const bool v = (s_.sr & sr::kOverflow) != 0;
-    const bool c = (s_.sr & sr::kCarry) != 0;
-
-    switch (condition & 0xFu) {
-        case 0x0: return true;              // T
-        case 0x1: return false;             // F
-        case 0x2: return !c && !z;          // HI
-        case 0x3: return c || z;            // LS
-        case 0x4: return !c;                // CC (HS)
-        case 0x5: return c;                 // CS (LO)
-        case 0x6: return !z;                // NE
-        case 0x7: return z;                 // EQ
-        case 0x8: return !v;                // VC
-        case 0x9: return v;                 // VS
-        case 0xA: return !n;                // PL
-        case 0xB: return n;                 // MI
-        case 0xC: return n == v;            // GE
-        case 0xD: return n != v;            // LT
-        case 0xE: return (n == v) && !z;    // GT
-        case 0xF: return z || (n != v);     // LE
-    }
-    return false;
-}
-
 // --- bcc / bra / bsr (line 6) ---
 
 unsigned M68000::executeBranch(uint16_t opcode) {

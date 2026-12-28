@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -64,6 +65,19 @@ public:
 
     explicit WhitneySound(std::string name) : name_(std::move(name)) {}
     const std::string& name() const override { return name_; }
+
+    // the expansion bay's sound on the 1400: singer's digital outputs drive its analog switch
+    // (mac os 8.1's cd driver: $8 at rest, $1 while a disc plays)
+    static constexpr size_t kSingerCtl2 = 0xF4A;      ///< wSndSingerCtl2, digital outputs in bits 0-3
+    static constexpr uint8_t kBaySoundMask = 0x09;
+    static constexpr uint8_t kBaySoundOn = 0x01;
+    // the bay's level over [from, to), full scale 1.0 (the switch raises it to the codec's)
+    struct Analog { float left = 0, right = 0; };
+    using AnalogInput = std::function<Analog(Tick from, Tick to)>;
+    void attachBaySound(AnalogInput bay) { baySound_ = std::move(bay); }
+    bool baySoundOn() const {
+        return baySound_ && singerPowered() && (regs_[kSingerCtl2 + 1] & kBaySoundMask) == kBaySoundOn;
+    }
 
     using Sink = std::function<void(int16_t left, int16_t right)>;
     void onSample(Sink sink) { sink_ = std::move(sink); }
@@ -229,7 +243,15 @@ private:
         if (sink_) {
             // the asc's volume law
             const int volume = int(regs_[kVolume] >> 5) + 1;
-            sink_(int16_t(left_ * volume / 8), int16_t(right_ * volume / 8));
+            int left = left_ * volume / 8, right = right_ * volume / 8;
+            // analog, so past the asc's volume
+            if (baySoundOn()) {
+                const Tick now = scheduler_->now();
+                const Analog bay = baySound_(now - Tick(period_), now);
+                left = std::clamp(left + int(bay.left * 32767.0f), -32768, 32767);
+                right = std::clamp(right + int(bay.right * 32767.0f), -32768, 32767);
+            }
+            sink_(int16_t(left), int16_t(right));
         }
         nextAt_ += period_;
         scheduleNext();
@@ -241,6 +263,7 @@ private:
     std::deque<int16_t> a_, b_;
     int16_t left_ = 0, right_ = 0;
     Sink sink_;
+    AnalogInput baySound_;
     Scheduler* scheduler_ = nullptr;
     const MasterClock* clock_ = nullptr;
     Scheduler::Handle event_ = 0;

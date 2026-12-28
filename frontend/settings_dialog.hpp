@@ -52,8 +52,10 @@
 
 #include "happymac/media/disk_image.hpp"
 #include "happymac/devices/scsi/scsi_cable.hpp"
+#include "happymac/devices/serial/serial_cable.hpp"
 #include "happymac/devices/network/host_router.hpp"
 #include "happymac/media/floppy_media.hpp"
+#include "happymac/devices/video/host_video.hpp"
 #include "happymac/machines/experimental.hpp"
 #include "happymac/core/log.hpp"
 #include "happymac/machines/machine_profile.hpp"
@@ -64,6 +66,7 @@
 #include "machine_config.hpp"
 #include "new_floppy_dialog.hpp"
 #include "emulation_thread.hpp"
+#include "busy_window.hpp"
 #include "disk_browser.hpp"
 #include "model_picker.hpp"
 
@@ -188,6 +191,17 @@ public:
         confirm_ = std::move(confirm);
     }
 
+protected:
+    // a page that makes the window taller must not push its title bar off the screen
+    void resizeEvent(QResizeEvent* e) override {
+        QDialog::resizeEvent(e);
+        QTimer::singleShot(0, this, [this] {
+            if (!isVisible()) return;
+            const int top = screen()->availableGeometry().top();
+            if (frameGeometry().top() < top) move(frameGeometry().left(), top);
+        });
+    }
+
 private:
     // --- building ---
 
@@ -217,12 +231,37 @@ private:
         return label;
     }
 
+    // the rows the chosen video source needs
+    void showVideoInput() {
+        const bool fitted = selectedProfile().videoInput || avCard_->isChecked();
+        const QString source = videoInput_->currentData().toString();
+        videoInput_->setEnabled(fitted);
+        videoFileRow_->setVisible(fitted && source == "file");
+        videoCamera_->setVisible(fitted && source == "camera");
+        videoSignal_->setVisible(fitted && (source == "file" || source == "camera"));
+        if (!videoCamera_->isVisibleTo(videoPortsRow_) || videoCamera_->count()) return;
+        // looked for once, when first wanted
+        const auto cameras = whileMachineRuns([] { return happymac::HostVideo::cameras(); });
+        for (const auto& c : cameras)
+            videoCamera_->addItem(QString::fromStdString(c.name), QString::fromStdString(c.id));
+        // the one chosen before stays chosen while it is unplugged
+        if (!config_.videoInputCamera.isEmpty()) {
+            if (videoCamera_->findData(config_.videoInputCamera) < 0)
+                videoCamera_->addItem(config_.videoInputCameraName, config_.videoInputCamera);
+            videoCamera_->setCurrentIndex(videoCamera_->findData(config_.videoInputCamera));
+        }
+        if (!videoCamera_->count()) videoCamera_->addItem("No camera found", "");
+    }
+
     // whether the model offers nubus slot `slot`
     static bool slotOffered(const MachineProfile& p, unsigned slot) {
         for (unsigned i = 0; i < p.nuBusCardSlotCount; ++i)
             if (p.nuBusCardSlots[i] == slot) return true;
+        if (slot - MachineConfig::kFirstPciSlot < p.pciSlotCount) return true;
         return false;
     }
+
+    static constexpr const char* kChooserTitle = "chooserTitle";
 
     QWidget* pathRow(QLineEdit*& edit, const QString& caption,
                      const QString& filter, bool clear, bool save = false,
@@ -252,9 +291,12 @@ private:
             const QString start = target->text().isEmpty()
                                       ? lastDirectory(kind)
                                       : QFileInfo(target->text()).absolutePath();
+            // a row that asks for different files by model names its own
+            const QString named = target->property(kChooserTitle).toString();
+            const QString title = named.isEmpty() ? caption : named;
             const QString path = whileMachineRuns([&] {
-                return save ? QFileDialog::getSaveFileName(this, caption, start, filter)
-                            : QFileDialog::getOpenFileName(this, caption, start, filter);
+                return save ? QFileDialog::getSaveFileName(this, title, start, filter)
+                            : QFileDialog::getOpenFileName(this, title, start, filter);
             });
             if (!path.isEmpty()) {
                 rememberDirectory(kind, path);
@@ -297,7 +339,10 @@ private:
                 if (category != QString::fromLatin1(m.category)) continue;
                 if (!m.offered) continue;  // built, but does not boot
                 const MachineProfile& p = happymac::profileFor(m.kind);
-                auto* item = new QStandardItem("    " + modelLabel(p));
+                // a model's speeds share one entry, whose data is the speed chosen
+                if (listedAsAnotherSpeed(m.kind)) continue;
+                const SpeedFamily* family = speedFamily(m.kind);
+                auto* item = new QStandardItem("    " + modelLabel(p, family ? family->name : nullptr));
                 item->setData(QString::fromLatin1(p.id), Qt::UserRole);
                 list->appendRow(item);
             }
@@ -311,6 +356,12 @@ private:
         for (int i = 0; i < list->rowCount(); ++i)
             if (!list->item(i)->data(Qt::UserRole).toString().isEmpty())
                 names << list->item(i)->text().trimmed();
+        // each speed's own name can be typed too
+        for (const SpeedFamily& f : speedFamilies())
+            for (const SpeedFamily::Speed& s : f.speeds) {
+                const QString own = modelLabel(happymac::profileFor(s.kind));
+                if (!names.contains(own)) names << own;
+            }
         modelCompleter_ = new QCompleter(names, model_);
         modelCompleter_->setCaseSensitivity(Qt::CaseInsensitive);
         modelCompleter_->setFilterMode(Qt::MatchContains);
@@ -333,9 +384,7 @@ private:
         connect(change, &QPushButton::clicked, this, [this] {
             ModelPickerDialog picker(config_.name, selectedModel(), this);
             if (picker.exec() != QDialog::Accepted) return;
-            const QString id = picker.chosen();
-            for (int i = 0; i < model_->count(); ++i)
-                if (model_->itemData(i, Qt::UserRole).toString() == id) model_->setCurrentIndex(i);
+            chooseModel(picker.chosen());
             showModelName();
         });
         modelRow->addWidget(change);
@@ -390,6 +439,40 @@ private:
         ramNote_ = note("", page);
         v->addWidget(ramNote_);
         connect(ramSlider_, &QSlider::valueChanged, this, [this] { showRam(); });
+
+        // only a model sold at more than one speed
+        speedRow_ = new QWidget(page);
+        auto* sv = new QVBoxLayout(speedRow_);
+        sv->setContentsMargins(0, 8, 0, 0);
+        sv->addWidget(heading("CPU frequency", speedRow_));
+        speedValue_ = new QLabel(speedRow_);
+        speedValue_->setFont(big);
+        sv->addWidget(speedValue_);
+        auto* speedSliderRow = new QHBoxLayout;
+        speedMin_ = new QLabel(speedRow_);
+        speedMax_ = new QLabel(speedRow_);
+        speedSlider_ = new QSlider(Qt::Horizontal, speedRow_);
+        speedSlider_->setTickPosition(QSlider::TicksBelow);
+        speedSlider_->setPageStep(1);
+        speedSlider_->setObjectName("cpuFrequency");
+        speedSliderRow->addWidget(speedMin_);
+        speedSliderRow->addWidget(speedSlider_, 1);
+        speedSliderRow->addWidget(speedMax_);
+        sv->addLayout(speedSliderRow);
+        speedNote_ = note("", speedRow_);
+        sv->addWidget(speedNote_);
+        v->addWidget(speedRow_);
+        connect(speedSlider_, &QSlider::valueChanged, this, [this](int at) { chooseSpeed(at); });
+
+        // the powerpc's code in blocks: the same results, sooner
+        blocksRow_ = new QWidget(page);
+        auto* bv = new QVBoxLayout(blocksRow_);
+        bv->setContentsMargins(0, 8, 0, 0);
+        bv->addWidget(heading("Processor", blocksRow_));
+        translatedBlocks_ = new QCheckBox("Run the machine with JIT", blocksRow_);
+        bv->addWidget(translatedBlocks_);
+        bv->addWidget(note("Run the machine using a JIT rather than a standard interpreter by running the machine's code in prepared blocks instead of one instruction at a time. Allows for increased performance.", blocksRow_));
+        v->addWidget(blocksRow_);
 
         // only where an fpu card is decoded
         fpuRow_ = new QWidget(page);
@@ -503,6 +586,39 @@ private:
         monitor_ = new QComboBox(monitorRow_);
         mv->addWidget(monitor_);
         v->addWidget(monitorRow_);
+
+        videoPortsRow_ = new QWidget(page);
+        auto* pv = new QVBoxLayout(videoPortsRow_);
+        pv->setContentsMargins(0, 0, 0, 0);
+        pv->addWidget(heading("Video input", videoPortsRow_));
+        avCard_ = new QCheckBox("Use the audio/video card (adds a video input)", videoPortsRow_);
+        connect(avCard_, &QCheckBox::toggled, this, [this] { showVideoInput(); });
+        pv->addWidget(avCard_);
+        videoInput_ = new QComboBox(videoPortsRow_);
+        videoInput_->addItem("Nothing connected", "");
+        videoInput_->addItem("Color bars (NTSC)", "bars");
+        videoInput_->addItem("Color bars (PAL)", "pal-bars");
+        const bool movies = happymac::HostVideo::supported();
+        videoInput_->addItem(movies ? "Picture or movie file" : "Picture file", "file");
+        if (movies) videoInput_->addItem("Camera", "camera");
+        pv->addWidget(videoInput_);
+        videoFileRow_ = pathRow(videoFile_, movies ? "Choose a picture or a movie" : "Choose a picture",
+                                movies ? "Pictures and movies (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.mp4 *.m4v *.mov "
+                                         "*.avi *.wmv *.mkv *.mpg *.mpeg);;All files (*)"
+                                       : "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)",
+                                false, false, "video");
+        pv->addWidget(videoFileRow_);
+        videoCamera_ = new QComboBox(videoPortsRow_);
+        pv->addWidget(videoCamera_);
+        videoSignal_ = new QComboBox(videoPortsRow_);
+        videoSignal_->addItem("NTSC signal", false);
+        videoSignal_->addItem("PAL signal", true);
+        pv->addWidget(videoSignal_);
+        connect(videoInput_, &QComboBox::currentIndexChanged, this, [this] { showVideoInput(); });
+        television_ = new QCheckBox("Connect a television to the video output", videoPortsRow_);
+        television_->setToolTip("Allows the television to open in its own window. Requires 4 MB of VRAM.");
+        pv->addWidget(television_);
+        v->addWidget(videoPortsRow_);
 
         v->addStretch(1);
         return page;
@@ -809,15 +925,16 @@ private:
         nuBusRow_ = new QWidget(page);
         auto* nv = new QVBoxLayout(nuBusRow_);
         nv->setContentsMargins(0, 0, 0, 0);
-        nv->addWidget(heading("NuBus cards", nuBusRow_));
+        nuBusHeading_ = heading("NuBus cards", nuBusRow_);
+        nv->addWidget(nuBusHeading_);
         nuBusNote_ = note("", nuBusRow_);
         nv->addWidget(nuBusNote_);
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot) {
+        for (unsigned slot = 0x9; slot <= MachineConfig::kLastSlot; ++slot) {
             auto* slotRow = new QWidget(nuBusRow_);
             auto* sv = new QVBoxLayout(slotRow);
             sv->setContentsMargins(0, 0, 0, 0);
-            sv->addWidget(new QLabel(QString("Slot $%1: card's declaration ROM")
-                                         .arg(slot, 1, 16).toUpper(), slotRow));
+            slotCardLabel_[slot - 0x9] = new QLabel(slotRow);
+            sv->addWidget(slotCardLabel_[slot - 0x9]);
             sv->addWidget(pathRow(slotCardRom_[slot - 0x9],
                                   "Choose the card's declaration ROM",
                                   "ROM images (*.bin *.BIN *.rom *.ROM);;All files (*)", true));
@@ -852,6 +969,23 @@ private:
         v->addWidget(panelRow_);
 
         // only for a model that docks
+        vramCardRow_ = new QWidget(page);
+        auto* hv = new QVBoxLayout(vramCardRow_);
+        hv->setContentsMargins(0, 0, 0, 0);
+        hv->addWidget(heading("VRAM expansion card", vramCardRow_));
+        hv->addWidget(note("Apple's card for the processor-direct slot, which adds a second monitor. It needs the card's declaration ROM and could be left blank.",
+                           vramCardRow_));
+        hv->addWidget(pathRow(vramCardRom_, "Choose the VRAM expansion card's declaration ROM",
+                              "ROM images (*.bin *.BIN *.rom *.ROM);;All files (*)", true));
+        vramCardSimms_ = new QCheckBox("Card's VRAM SIMMs fitted (doubles its video memory)", vramCardRow_);
+        hv->addWidget(vramCardSimms_);
+        hv->addWidget(new QLabel("Monitor on the card", vramCardRow_));
+        vramCardMonitor_ = new QComboBox(vramCardRow_);
+        for (const happymac::Monitor* m : happymac::kHpvMonitors)
+            vramCardMonitor_->addItem(QString::fromLatin1(m->name));
+        hv->addWidget(vramCardMonitor_);
+        v->addWidget(vramCardRow_);
+
         dockRow_ = new QWidget(page);
         auto* dv = new QVBoxLayout(dockRow_);
         dv->setContentsMargins(0, 0, 0, 0);
@@ -860,6 +994,7 @@ private:
                            dockRow_));
         dv->addWidget(pathRow(dockRom_, "Choose the Duo Dock's declaration ROM",
                               "ROM images (*.bin *.BIN *.rom *.ROM);;All files (*)", true));
+        connect(dockRom_, &QLineEdit::textChanged, this, [this] { showSerialPorts(); });
         dockVramSimm_ = new QCheckBox("Dock's 512 KB VRAM SIMM fitted", dockRow_);
         dv->addWidget(dockVramSimm_);
         dockFpu_ = new QCheckBox("Dock's 68882 FPU fitted", dockRow_);
@@ -877,6 +1012,12 @@ private:
         // an ethernet card in the comm slot
         commSlotEthernet_ = new QCheckBox("Ethernet card in the communication slot", ethernetRow_);
         ev->addWidget(commSlotEthernet_);
+        // the slot holds one card
+        modemEthernet_ = new QCheckBox("Ethernet and modem card in the PCI expansion slot", ethernetRow_);
+        modemEthernet_->setToolTip("Worth noting that the modem isn't connected to a telephone line. Attempting to dial reports \"NO DIALTONE\".");
+        ev->addWidget(modemEthernet_);
+        connect(modemEthernet_, &QCheckBox::toggled, this, [this](bool on) { if (on) commSlotEthernet_->setChecked(false); });
+        connect(commSlotEthernet_, &QCheckBox::toggled, this, [this](bool on) { if (on) modemEthernet_->setChecked(false); });
         ev->addWidget(note("Allows the machine to interact with other machines in the emulator when 2 machines share the same cable.", ethernetRow_));
         auto* cableRow = new QHBoxLayout();
         cableRow->addWidget(new QLabel("Cable:", ethernetRow_));
@@ -905,6 +1046,21 @@ private:
         ethernetAddress_ = note("", ethernetRow_);
         ev->addWidget(ethernetAddress_);
         v->addWidget(ethernetRow_);
+
+        // the serial ports' cables to other emulated machines
+        v->addWidget(heading("Serial cables", page));
+        v->addWidget(note("Connects a serial port to another machine's when both share the same cable. When enabled, it takes the place of the Console debugger.", page));
+        auto* serialRow = new QHBoxLayout();
+        for (QComboBox** box : {&modemCable_, &printerCable_}) {
+            serialRow->addWidget(new QLabel(box == &modemCable_ ? "Modem port:" : "Printer port:", page));
+            *box = new QComboBox(page);
+            (*box)->addItem("Not connected", 0u);
+            for (unsigned n = 1; n <= happymac::SerialCable::kCables; ++n)
+                (*box)->addItem(QString("Cable %1").arg(n), n);
+            serialRow->addWidget(*box);
+        }
+        serialRow->addStretch(1);
+        v->addLayout(serialRow);
         v->addStretch(1);
         return page;
     }
@@ -990,6 +1146,8 @@ private:
         const QComboBox* box = cdIdBox(row);
         return box ? box->currentData().toInt() : -1;
     }
+    // the bay's drive on the ide cable takes no scsi id
+    bool cdOnIde(int row) const { return cdInternal(row) && selectedProfile().ideCdRom(); }
     QComboBox* cdPlaceBox(int row) const { return qobject_cast<QComboBox*>(cdTable_->cellWidget(row, 2)); }
     bool cdInternal(int row) const {
         const QComboBox* box = cdPlaceBox(row);
@@ -1035,7 +1193,10 @@ private:
         place->addItem("Internal");
         place->addItem("External");
         place->setCurrentIndex(d.internal ? 0 : 1);
-        connect(place, &QComboBox::currentIndexChanged, this, [this] { refreshCdPlaces(); });
+        connect(place, &QComboBox::currentIndexChanged, this, [this] {
+            refreshCdPlaces();
+            refreshDiskIds();
+        });
         connect(place, &QComboBox::activated, this, [this, place] { cdTable_->selectRow(cdRowOfWidget(place, 2)); });
         cdTable_->setCellWidget(row, 2, place);
         // the INQUIRY strings; the driver matches sony names, so it is a setting
@@ -1055,14 +1216,13 @@ private:
     }
 
     void addCdDrive() {
-        const int id = freeScsiId();
-        if (id < 0) return;
         MachineConfig::CdRomDrive d;
-        d.id = id;
         // the bay first, while it is empty
         bool bayTaken = false;
         for (int r = 0; r < cdTable_->rowCount(); ++r) bayTaken = bayTaken || cdInternal(r);
         d.internal = selectedProfile().hasCdRom && !bayTaken;
+        d.id = d.internal && selectedProfile().ideCdRom() ? std::max(freeScsiId(), 0) : freeScsiId();
+        if (d.id < 0) return;
         addCdRow(d);
         cdTable_->selectRow(cdTable_->rowCount() - 1);
     }
@@ -1090,6 +1250,12 @@ private:
             QComboBox* place = cdPlaceBox(r);
             if (auto* model = qobject_cast<QStandardItemModel*>(place->model()))
                 if (QStandardItem* item = model->item(0)) item->setEnabled(bay && (holder < 0 || holder == r));
+            // the ide drive has no id, and names itself
+            const bool ide = cdOnIde(r);
+            cdIdBox(r)->setEnabled(!ide);
+            cdIdBox(r)->setToolTip(ide ? "The internal drive is on the IDE cable, so it takes no SCSI ID." : "");
+            cdVendor(r)->setEnabled(!ide);
+            cdProduct(r)->setEnabled(!ide);
             place->setToolTip(bay ? "The machine's CD-ROM bay holds one drive."
                                   : "This model only supports external CD-ROM drives.");
         }
@@ -1103,8 +1269,13 @@ private:
         chooseCd_->setVisible(selected);
         ejectCd_->setVisible(selected && !cdDisc(row).isEmpty());
         browseCd_->setVisible(selected && !cdDisc(row).isEmpty());
-        addCd_->setEnabled(freeScsiId() >= 0);
-        addCd_->setToolTip(freeScsiId() >= 0 ? "Fit another CD-ROM drive."
+        bool room = freeScsiId() >= 0;
+        if (!room && selectedProfile().ideCdRom()) {
+            room = true;
+            for (int r = 0; r < cdTable_->rowCount(); ++r) room = room && !cdInternal(r);
+        }
+        addCd_->setEnabled(room);
+        addCd_->setToolTip(room ? "Fit another CD-ROM drive."
                                              : "All seven SCSI IDs are taken, please remove a disk or drive first before retrying.");
     }
 
@@ -1186,7 +1357,7 @@ private:
     QSet<int> cdIdsHeld() const {
         QSet<int> ids;
         for (int r = 0; cdTable_ && r < cdTable_->rowCount(); ++r)
-            if (const int id = cdId(r); id >= 0) ids.insert(id);
+            if (const int id = cdId(r); id >= 0 && !cdOnIde(r)) ids.insert(id);
         return ids;
     }
     // the lowest free scsi id, or -1
@@ -1322,7 +1493,7 @@ private:
             const int own = cdId(r);
             QSet<int> others = used;
             for (int o = 0; o < cdTable_->rowCount(); ++o)
-                if (o != r) others.insert(cdId(o));
+                if (o != r && !cdOnIde(o)) others.insert(cdId(o));
             for (int i = 0; i < box->count(); ++i)
                 if (QStandardItem* item = model->item(i)) item->setEnabled(i == own || !others.contains(i));
         }
@@ -1400,7 +1571,10 @@ private:
         const size_t blocks = static_cast<size_t>(megabytes) * 1024 * 1024 /
                               happymac::DiskImage::kBlockSize;
         std::string why;
-        if (!happymac::DiskImage::create(path.toStdString(), blocks, format, &why)) {
+        const bool made = whileShowing(
+            this, QString("Creating \"%1\" (%2 MB)...").arg(QFileInfo(path).fileName()).arg(megabytes),
+            [&] { return happymac::DiskImage::create(path.toStdString(), blocks, format, &why); });
+        if (!made) {
             Log::info("scsi", "Could not create " + QFileInfo(path).fileName().toStdString() +
                                   " - " + why);
             QMessageBox::warning(this, "HappyMac",
@@ -1536,6 +1710,7 @@ private:
             detail->setIndent(24);
             v->addWidget(detail);
             featureBoxes_.push_back({box, f.flag});
+            if (f.flag == &happymac::Experimental::estimatedTiming) estimatedTiming_ = {box, detail};
             if (f.flag == &happymac::Experimental::memoryOverride) {
                 auto* row = new QHBoxLayout;
                 row->addSpacing(24);
@@ -1600,19 +1775,7 @@ private:
                 row->addStretch(1);
                 v->addLayout(row);
                 QSpinBox* m = processorMultiplier_;
-                connect(box, &QCheckBox::toggled, this, [this, m](bool on) {
-                    m->setEnabled(on);
-                    syncTranslatedBlocks();
-                });
-                // the powerpc's translated blocks: the same results, sooner
-                auto* blocksRow = new QHBoxLayout;
-                blocksRow->addSpacing(24);
-                translatedBlocks_ = new QCheckBox("Run the machine with JIT", page);
-                translatedBlocks_->setToolTip("Runs the faster processor's code as translated blocks. "
-                                              "The results are the same either way. PowerPC machines only.");
-                blocksRow->addWidget(translatedBlocks_);
-                blocksRow->addStretch(1);
-                v->addLayout(blocksRow);
+                connect(box, &QCheckBox::toggled, m, &QWidget::setEnabled);
                 // its warning, in red as an experimental model's note, while ticked
                 auto* warning = new QWidget(page);
                 warning->setStyleSheet("QLabel { color: #e53935; }");
@@ -1635,18 +1798,19 @@ private:
     // --- state ---
 
     void load() {
-        for (int i = 0; i < model_->count(); ++i)
-            if (model_->itemData(i, Qt::UserRole).toString() == config_.model)
-                model_->setCurrentIndex(i);
+        chooseModel(config_.model);
         rom_->setText(QDir::toNativeSeparators(config_.rom));
         cardRom_->setText(QDir::toNativeSeparators(config_.declarationRom));
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot)
+        for (unsigned slot = 0x9; slot <= MachineConfig::kLastSlot; ++slot)
             slotCardRom_[slot - 0x9]->setText(
                 QDir::toNativeSeparators(config_.slotCards.value(slot)));
         pdsCardRom_->setText(QDir::toNativeSeparators(config_.pdsCard));
         panelRom_->setText(QDir::toNativeSeparators(config_.panelRom));
         dockRom_->setText(QDir::toNativeSeparators(config_.dock));
         dockVramSimm_->setChecked(config_.dockVramSimm);
+        vramCardRom_->setText(QDir::toNativeSeparators(config_.vramCard));
+        vramCardSimms_->setChecked(config_.vramCardSimms);
+        vramCardMonitor_->setCurrentText(QString::fromLatin1(config_.effectiveVramCardMonitor()->name));
         dockFpu_->setChecked(config_.dockFpu);
         ethernetAddress_->setText(
             config_.ethernetAddress.isEmpty()
@@ -1665,15 +1829,23 @@ private:
         fpuChosen_ = config_.fpuCard;
         parity_->setChecked(config_.parity);
         cacheSimm_->setChecked(config_.cacheSimm);
+        videoFile_->setText(QDir::toNativeSeparators(config_.videoInputFile));
+        videoSignal_->setCurrentIndex(config_.videoInputPal ? 1 : 0);
+        videoInput_->setCurrentIndex(std::max(0, videoInput_->findData(config_.videoInput)));
+        television_->setChecked(config_.television);
         pmmu_->setChecked(config_.pagedMmu);
         lc040_->setChecked(config_.lc040);
         ethernetFitted_->setChecked(config_.ethernetFitted);
         videoCard_->setChecked(config_.videoCard);
+        avCard_->setChecked(config_.avCard);
         commSlotEthernet_->setChecked(config_.commSlotEthernet);
+        modemEthernet_->setChecked(config_.modemEthernet);
         brightness_->setValue(config_.brightness);
         powerAdapter_->setChecked(config_.powerAdapter);
         headphones_->setChecked(config_.headphones);
         scsiCable_->setCurrentIndex(std::max(0, scsiCable_->findData(config_.scsiCable)));
+        modemCable_->setCurrentIndex(std::max(0, modemCable_->findData(config_.modemCable)));
+        printerCable_->setCurrentIndex(std::max(0, printerCable_->findData(config_.printerCable)));
         scsiDiskAdapter_->setChecked(config_.scsiDiskAdapter);
         instantDisks_->setChecked(config_.instantDisks);
         loadDisks();
@@ -1705,19 +1877,11 @@ private:
         processorMultiplier_->setValue(int(config_.processorMultiplier));
         processorMultiplier_->setEnabled(config_.fasterProcessor);
         translatedBlocks_->setChecked(config_.translatedBlocks);
-        syncTranslatedBlocks();
         displayWidth_->setValue(int(config_.displayCardWidth));
         displayHeight_->setValue(int(config_.displayCardHeight));
         displayExternal_->setChecked(config_.displayCardExternal);
         romChanged();
         showDisplayCard();
-    }
-
-    // translated blocks: only a powerpc machine's faster processor has them
-    void syncTranslatedBlocks() {
-        if (!translatedBlocks_) return;
-        const bool powerPc = std::string_view(selectedProfile().processor).starts_with("PowerPC");
-        translatedBlocks_->setEnabled(powerPc && featureOn(&happymac::Experimental::fasterProcessor));
     }
 
     // a card in the iisi's slot $9 comes on the nubus adapter, which
@@ -1734,6 +1898,17 @@ private:
             fpuCard_->setChecked(fpuChosen_);
         }
         fpuCard_->setEnabled(!adapter);
+    }
+
+    // a port the case lacks takes no cable
+    void showSerialPorts() {
+        if (!modemCable_ || !printerCable_) return;
+        const happymac::MachineProfile& p = selectedProfile();
+        const auto ports = happymac::serialPortsOf(p.kind, p.dockOption && !dockRom_->text().trimmed().isEmpty());
+        for (auto [box, there] : {std::pair{modemCable_, ports.modem}, std::pair{printerCable_, ports.printer}}) {
+            box->setEnabled(there);
+            if (!there) box->setCurrentIndex(0);
+        }
     }
 
     // the display card's slots and what depths its size allows
@@ -1778,6 +1953,45 @@ private:
         // not currentText(): an editable box returns what was typed
         model_->lineEdit()->setText(model_->itemText(model_->currentIndex()).trimmed());
     }
+    // choose the model with this id, at its speed
+    void chooseModel(const QString& id) {
+        for (int i = 0; i < model_->count(); ++i) {
+            const QString listed = model_->itemData(i, Qt::UserRole).toString();
+            if (listed.isEmpty() || !sameModelLine(listed, id)) continue;
+            model_->setItemData(i, id, Qt::UserRole);
+            if (model_->currentIndex() != i) model_->setCurrentIndex(i);
+            else if (listed != id) modelChanged();
+            return;
+        }
+    }
+    // another speed of the same model: what was set stays as it was
+    void chooseSpeed(int at) {
+        const SpeedFamily* f = speedFamily(selectedModel());
+        if (!f || at < 0 || size_t(at) >= f->speeds.size()) return;
+        const size_t ram = selectedProfile().ramSizes[ramSlider_->value()];
+        speedModel_ = QString::fromLatin1(happymac::profileFor(f->speeds[size_t(at)].kind).id);
+        speedRom_ = rom_->text().trimmed();
+        chooseModel(speedModel_);
+        const MachineProfile& p = selectedProfile();
+        for (unsigned i = 0; i < p.ramSizeCount; ++i)
+            if (p.ramSizes[i] == ram) ramSlider_->setValue(int(i));
+    }
+    void showSpeed() {
+        const SpeedFamily* f = speedFamily(selectedModel());
+        speedRow_->setVisible(f != nullptr);
+        if (!f) return;
+        speedSlider_->blockSignals(true);
+        speedSlider_->setRange(0, int(f->speeds.size()) - 1);
+        for (size_t i = 0; i < f->speeds.size(); ++i)
+            if (f->speeds[i].kind == selectedProfile().kind) {
+                speedSlider_->setValue(int(i));
+                speedValue_->setText(QString("%1 MHz").arg(f->speeds[i].mhz));
+            }
+        speedSlider_->blockSignals(false);
+        speedMin_->setText(QString("%1 MHz").arg(f->speeds.front().mhz));
+        speedMax_->setText(QString("%1 MHz").arg(f->speeds.back().mhz));
+        speedNote_->setText(QString("Supported CPU frequencies for the %1.").arg(QString::fromLatin1(f->name)));
+    }
     // choose the model with this name; false if none
     bool chooseModelNamed(const QString& name) {
         const QString wanted = name.trimmed();
@@ -1789,6 +2003,14 @@ private:
             else showModelName();
             return true;
         }
+        for (const SpeedFamily& f : speedFamilies())
+            for (const SpeedFamily::Speed& s : f.speeds) {
+                const MachineProfile& p = happymac::profileFor(s.kind);
+                if (modelLabel(p).compare(wanted, Qt::CaseInsensitive) != 0) continue;
+                chooseModel(QString::fromLatin1(p.id));
+                showModelName();
+                return true;
+            }
         return false;
     }
 
@@ -1826,7 +2048,8 @@ private:
     void modelChanged() {
         showModelName();
         const MachineProfile& p = selectedProfile();
-        syncTranslatedBlocks();
+        blocksRow_->setVisible(isPowerPc(p));
+        for (QWidget* w : estimatedTiming_) w->setVisible(offersEstimatedTiming(p));
         // only a machine that switches itself off can be followed out
         closeOnShutDown_->setEnabled(p.softPowerOff);
         closeOnShutDownNote_->setText("This machine cannot switch itself off.");
@@ -1836,13 +2059,20 @@ private:
         if (cdTable_) refreshCdPlaces();
         cardRow_->setVisible(!p.videoOnLogicBoard || p.videoRomOnLogicBoard ||
                              p.powerManagerRom || p.egretRom);
-        nuBusRow_->setVisible(p.nuBusCardSlotCount != 0);
+        nuBusRow_->setVisible(p.nuBusCardSlotCount != 0 || p.pciSlotCount != 0);
+        nuBusHeading_->setText(p.pciSlotCount ? "PCI cards" : "NuBus cards");
         showDisplayCard();
         nuBusNote_->setText(
-            "Each slot could host either an EtherTalk NB card or a Macintosh II Video Card.");
+            p.pciSlotCount == 0
+                ? "Each slot could host either an EtherTalk NB card or a Macintosh II Video Card."
+            : p.videoOnLogicBoard
+                ? "Each slot could host an Apple Mach64 graphics card, which adds another monitor. The slots could be left blank."
+                : "Each slot could host an Apple Mach64 graphics card. The machine has no video of its own, so at least one is required to show a picture.");
         pdsRow_->setVisible(p.pdsCardOption);
         panelRow_->setVisible(p.panelDeclarationRom);
         dockRow_->setVisible(p.dockOption);
+        showSerialPorts();
+        vramCardRow_->setVisible(p.vramExpansionCard);
         scsiAdapterRow_->setVisible(p.scsiDiskMode);
         startupRow_->setVisible(happymac::StartupDevice::romReadsIt(p));
         // the type column only where there is an ide drive
@@ -1857,17 +2087,31 @@ private:
         refreshDiskTypes();
         ethernetRow_->setVisible(p.builtInEthernet || p.pdsCardOption || p.commSlotEthernet ||
                                  p.nuBusCardSlotCount != 0);
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot) {
+        for (unsigned slot = 0x9; slot <= MachineConfig::kLastSlot; ++slot) {
             slotCardRow_[slot - 0x9]->setVisible(slotOffered(p, slot));
+            slotCardLabel_[slot - 0x9]->setText(
+                p.pciSlotCount
+                    ? QString("Slot %1: card's ROM").arg(MachineConfig::pciSlotName(slot))
+                    : QString("Slot $%1: card's declaration ROM").arg(slot, 1, 16).toUpper());
         }
         fpuRow_->setVisible(p.fpuCardOption || p.lc040Option);
         parityRow_->setVisible(p.parityOption);
         cacheSimmRow_->setVisible(p.cacheSimmOption);
+        // another model starts with the cache it was sold with
+        if (cacheShownFor_ && cacheShownFor_ != &p &&
+            (!cacheShownFor_->cacheSimmOption || cacheShownFor_->cacheSimmStandard != p.cacheSimmStandard))
+            cacheSimm_->setChecked(p.cacheSimmStandard);
+        cacheShownFor_ = &p;
+        cacheSimm_->setText(p.cacheSimmKb < 1024 ? QString("%1 KB cache SIMM fitted").arg(p.cacheSimmKb)
+                                                 : QString("%1 MB cache SIMM fitted").arg(p.cacheSimmKb / 1024));
         pmmuRow_->setVisible(p.pagedMmuOption);
         fpuCard_->setVisible(p.fpuCardOption);
         lc040_->setVisible(p.lc040Option);
         ethernetFitted_->setVisible(p.optionalEthernet);
         commSlotEthernet_->setVisible(p.commSlotEthernet);
+        modemEthernet_->setVisible(p.takesModemEthernet());
+        commSlotEthernet_->setText(p.expansionBay ? "Ethernet card in the PCI expansion slot"
+                                                  : "Ethernet card in the communication slot");
         // the centris 610's fpu is a processor swap, not a card (DN table 1-1)
         const bool lc040 = QString(p.processor) == "MC68LC040";
         fpuCard_->setText(lc040 ? "MC68040 fitted in place of the MC68LC040"
@@ -1877,6 +2121,10 @@ private:
         brightnessRow_->setVisible(p.brightnessSlider);
         vramRow_->setVisible(p.videoRamSizeCount > 1);
         monitorRow_->setVisible(p.monitorCount > 1);
+        videoPortsRow_->setVisible(p.videoInput || p.televisionOutput || p.avCardOption());
+        avCard_->setVisible(p.avCardOption());
+        showVideoInput();
+        television_->setVisible(p.televisionOutput);
         videoCard_->setVisible(p.videoCardOption);
         monitorNote_->setText(
             p.dockOption
@@ -1913,8 +2161,11 @@ private:
                 const QString label = b >= 1024u * 1024u
                     ? QString("%1 MB").arg(double(b) / (1024.0 * 1024.0))
                     : QString("%1 KB").arg(b / 1024u);
-                vram_->addItem(i == 0 ? label + " (soldered only)"
-                                      : label + " (with VRAM SIMMs)",
+                // the 4400's is one dimm, none of it on the board (4400 DN ch. 2)
+                const bool dimm = p.kind == MachineKind::PowerMacintosh4400_200;
+                vram_->addItem(dimm ? label + " (VRAM DIMM)"
+                               : i == 0 ? label + " (soldered only)"
+                                        : label + " (with VRAM SIMMs)",
                                QVariant::fromValue<qulonglong>(b));
                 if (b == want) vram_->setCurrentIndex(int(i));
             }
@@ -1949,12 +2200,16 @@ private:
                                "the Macintosh II Video Card's ROM to show a "
                                "picture.");
         }
+        cardRom_->setProperty(kChooserTitle,
+                              p.egretRom || p.powerManagerRom ? "Choose the " + cardHeading_->text()
+                              : p.videoRomOnLogicBoard        ? QString("Choose the video declaration ROM")
+                                                              : QString());
 
         // memory: the configurations the model was sold in
         ramSlider_->blockSignals(true);
         ramSlider_->setRange(0, int(p.ramSizeCount) - 1);
         int at = -1;
-        const size_t want = config_.model == QString::fromLatin1(p.id) &&
+        const size_t want = sameModelLine(config_.model, QString::fromLatin1(p.id)) &&
                                     config_.ramBytes != 0
                                 ? size_t(config_.ramBytes)
                                 : p.defaultRam;
@@ -1974,7 +2229,7 @@ private:
                                 ? QString("This machine has one floppy drive.")
                                 : QString());
         otherBays_->setVisible(!otherBays_->text().isEmpty());
-        const bool sameModel = config_.model == QString::fromLatin1(p.id);
+        const bool sameModel = sameModelLine(config_.model, QString::fromLatin1(p.id));
         for (int i = 0; i < MachineConfig::kFloppyBays; ++i) {
             const bool has = size_t(i) < bays.size();
             if (!has) continue;
@@ -1995,6 +2250,7 @@ private:
         refreshFloppyRows();
         syncPages();
         showRam();
+        showSpeed();
         romChanged();
     }
 
@@ -2022,9 +2278,7 @@ private:
         sidebar_->item(kHardDisks)->setHidden(!scsi);
         sidebar_->item(kCdRom)->setHidden(!scsi);
         // each page is shown by the same tests as its rows
-        sidebar_->item(kMachineExtensions)->setHidden(p.nuBusCardSlotCount == 0 &&
-                                                      !p.pdsCardOption && !p.builtInEthernet &&
-                                                      !p.panelDeclarationRom && !p.dockOption);
+        // machine extensions always has the serial cables: every machine has the ports
         sidebar_->item(kFloppy)->setHidden(p.internalFloppyDrives == 0 &&
                                            !p.hasExternalFloppyPort);
         // the same tests as the page's rows
@@ -2084,14 +2338,17 @@ private:
         for (const MachineProfile* p : models)
             if (QString::fromLatin1(p->id) == selectedModel()) selectedUses = true;
         if (models.empty() || selectedUses) return;
-        for (int i = 0; i < model_->count(); ++i)
-            if (model_->itemData(i, Qt::UserRole).toString() ==
-                QString::fromLatin1(models.front()->id)) {
-                model_->blockSignals(true);
-                model_->setCurrentIndex(i);
-                model_->blockSignals(false);
-            }
-        modelChanged();
+        // a speed chosen with this rom stays, and the line says its rom was another
+        if (speedModel_ == selectedModel() && speedRom_ == path) {
+            romInfo_->setText(romInfo_->text() + QString(" The %1 came with a different ROM.")
+                                                     .arg(QString::fromLatin1(selectedProfile().name)));
+            return;
+        }
+        // another speed of the chosen model before another model
+        const MachineProfile* use = models.front();
+        for (const MachineProfile* p : models)
+            if (sameModelLine(QString::fromLatin1(p->id), selectedModel())) { use = p; break; }
+        chooseModel(QString::fromLatin1(use->id));
     }
 
     void acceptIfValid() {
@@ -2102,15 +2359,18 @@ private:
         if (missing(rom_->text())) problems << "The ROM image does not exist.";
         if (cardRow_->isVisible() && missing(cardRom_->text()))
             problems << "The video card's declaration ROM does not exist.";
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot)
+        for (unsigned slot = 0x9; slot <= MachineConfig::kLastSlot; ++slot)
             if (slotOffered(selectedProfile(), slot) &&
                 missing(slotCardRom_[slot - 0x9]->text()))
-                problems << QString("The declaration ROM for the card in slot $%1 "
-                                    "does not exist.").arg(slot, 1, 16).toUpper();
+                problems << QString("The ROM for the card in slot %1 does not exist.")
+                                .arg(selectedProfile().pciSlotCount ? MachineConfig::pciSlotName(slot)
+                                                                    : QString("$%1").arg(slot, 1, 16).toUpper());
         if (selectedProfile().pdsCardOption && missing(pdsCardRom_->text()))
             problems << "The LC Ethernet Card's declaration ROM does not exist.";
         if (selectedProfile().panelDeclarationRom && missing(panelRom_->text()))
             problems << "The color panel's declaration ROM does not exist.";
+        if (selectedProfile().vramExpansionCard && missing(vramCardRom_->text()))
+            problems << "The VRAM expansion card's declaration ROM does not exist.";
         if (selectedProfile().dockOption && missing(dockRom_->text()))
             problems << "The Duo Dock's declaration ROM does not exist.";
         if (missing(floppy_->text())) problems << "The floppy disk image does not exist.";
@@ -2168,7 +2428,7 @@ private:
                                   !p.powerManagerRom && !p.egretRom)
                                      ? QString() : path(cardRom_);
         config_.slotCards.clear();
-        for (unsigned slot = 0x9; slot <= 0xE; ++slot) {
+        for (unsigned slot = 0x9; slot <= MachineConfig::kLastSlot; ++slot) {
             const QString card = path(slotCardRom_[slot - 0x9]);
             if (slotOffered(selectedProfile(), slot) && !card.isEmpty())
                 config_.slotCards[slot] = card;
@@ -2177,6 +2437,9 @@ private:
         config_.panelRom = p.panelDeclarationRom ? path(panelRom_) : QString();
         config_.dock = p.dockOption ? path(dockRom_) : QString();
         config_.dockVramSimm = p.dockOption && dockVramSimm_->isChecked();
+        config_.vramCard = p.vramExpansionCard ? path(vramCardRom_) : QString();
+        config_.vramCardSimms = p.vramExpansionCard && vramCardSimms_->isChecked();
+        config_.vramCardMonitor = vramCardMonitor_->currentText();
         config_.dockFpu = p.dockOption && dockFpu_->isChecked();
         // a card's address is made once and kept
         std::array<uint8_t, 6> address{};
@@ -2194,15 +2457,27 @@ private:
                           (fpuCard_->isEnabled() ? fpuCard_->isChecked() : fpuChosen_);
         config_.parity = p.parityOption && parity_->isChecked();
         config_.cacheSimm = p.cacheSimmOption && cacheSimm_->isChecked();
+        config_.avCard = p.avCardOption() && avCard_->isChecked();
+        config_.videoInput = p.videoInput || config_.avCard ? videoInput_->currentData().toString() : QString();
+        config_.videoInputFile = QDir::fromNativeSeparators(videoFile_->text().trimmed());
+        config_.videoInputPal = videoSignal_->currentData().toBool();
+        if (videoCamera_->currentIndex() >= 0 && !videoCamera_->currentData().toString().isEmpty()) {
+            config_.videoInputCamera = videoCamera_->currentData().toString();
+            config_.videoInputCameraName = videoCamera_->currentText();
+        }
+        config_.television = p.televisionOutput && television_->isChecked();
         config_.pagedMmu = p.pagedMmuOption && pmmu_->isChecked();
         config_.lc040 = p.lc040Option && lc040_->isChecked();
         config_.ethernetFitted = !p.optionalEthernet || ethernetFitted_->isChecked();
         config_.videoCard = p.videoCardOption && videoCard_->isChecked();
         config_.commSlotEthernet = p.commSlotEthernet && commSlotEthernet_->isChecked();
+        config_.modemEthernet = p.takesModemEthernet() && modemEthernet_->isChecked();
         config_.brightness = brightness_->value();
         config_.powerAdapter = powerAdapter_->isChecked();
         config_.headphones = hasHeadphoneJack(p.kind) && headphones_->isChecked();
         config_.scsiCable = scsiCable_->currentData().toUInt();
+        config_.modemCable = modemCable_->isEnabled() ? modemCable_->currentData().toUInt() : 0;
+        config_.printerCable = printerCable_->isEnabled() ? printerCable_->currentData().toUInt() : 0;
         config_.scsiDiskAdapter = p.scsiDiskMode && scsiDiskAdapter_->isChecked();
         config_.monitor = p.monitorCount > 1 ? monitor_->currentText() : QString();
         config_.videoRamBytes = p.videoRamSizeCount > 1 && vram_->count()
@@ -2267,6 +2542,7 @@ private:
         config_.displayCardSlot = displaySlot_->currentData().toUInt();
         config_.displayCardExternal = displayExternal_->isChecked();
         config_.fasterProcessor = featureOn(&happymac::Experimental::fasterProcessor);
+        config_.estimatedTiming = featureOn(&happymac::Experimental::estimatedTiming);
         config_.processorMultiplier = unsigned(processorMultiplier_->value());
         config_.translatedBlocks = translatedBlocks_->isChecked();
         if (confirm_ && !confirm_(config_)) return;
@@ -2282,6 +2558,13 @@ private:
     QCompleter* modelCompleter_ = nullptr;
     QWidget* vramRow_ = nullptr;
     QWidget* monitorRow_ = nullptr;
+    QWidget* videoPortsRow_ = nullptr;
+    QComboBox* videoInput_ = nullptr;
+    QWidget* videoFileRow_ = nullptr;
+    QLineEdit* videoFile_ = nullptr;
+    QComboBox* videoCamera_ = nullptr;
+    QComboBox* videoSignal_ = nullptr;
+    QCheckBox* television_ = nullptr;
     QLabel* monitorNote_ = nullptr;
     QWidget* experimentalModelRow_ = nullptr;
     QLabel* experimentalModelNote_ = nullptr;
@@ -2299,6 +2582,8 @@ private:
     QWidget* headphonesRow_ = nullptr;
     QCheckBox* headphones_ = nullptr;
     QComboBox* scsiCable_ = nullptr;
+    QComboBox* modemCable_ = nullptr;
+    QComboBox* printerCable_ = nullptr;
     QWidget* scsiAdapterRow_ = nullptr;
     QWidget* startupRow_ = nullptr;
     // the hard disk page's note, and whether there is an ide drive
@@ -2312,12 +2597,15 @@ private:
     QCheckBox* parity_ = nullptr;
     QWidget* cacheSimmRow_ = nullptr;
     QCheckBox* cacheSimm_ = nullptr;
+    const MachineProfile* cacheShownFor_ = nullptr;
     QWidget* pmmuRow_ = nullptr;
     QCheckBox* pmmu_ = nullptr;
     QCheckBox* lc040_ = nullptr;
     QCheckBox* ethernetFitted_ = nullptr;
     QCheckBox* videoCard_ = nullptr;
+    QCheckBox* avCard_ = nullptr;
     QCheckBox* commSlotEthernet_ = nullptr;
+    QCheckBox* modemEthernet_ = nullptr;
     QLabel* cardHeading_ = nullptr;
     QLabel* cardNote_ = nullptr;
     QLineEdit* cardRom_ = nullptr;
@@ -2327,6 +2615,10 @@ private:
     QLineEdit* pdsCardRom_ = nullptr;
     QWidget* panelRow_ = nullptr;
     QLineEdit* panelRom_ = nullptr;
+    QWidget* vramCardRow_ = nullptr;
+    QLineEdit* vramCardRom_ = nullptr;
+    QCheckBox* vramCardSimms_ = nullptr;
+    QComboBox* vramCardMonitor_ = nullptr;
     QWidget* dockRow_ = nullptr;
     QLineEdit* dockRom_ = nullptr;
     QCheckBox* dockVramSimm_ = nullptr;
@@ -2336,13 +2628,22 @@ private:
     QComboBox* ethernetCable_ = nullptr;
     QCheckBox* hostNetwork_ = nullptr;
     QLineEdit* hostNetworkAddress_ = nullptr;
-    QLineEdit* slotCardRom_[6] = {};
-    QWidget* slotCardRow_[6] = {};
+    QLineEdit* slotCardRom_[7] = {};
+    QWidget* slotCardRow_[7] = {};
+    QLabel* slotCardLabel_[7] = {};
+    QLabel* nuBusHeading_ = nullptr;
     QLabel* ramValue_ = nullptr;
     QLabel* ramMin_ = nullptr;
     QLabel* ramMax_ = nullptr;
     QLabel* ramNote_ = nullptr;
     QSlider* ramSlider_ = nullptr;
+    QWidget* speedRow_ = nullptr;
+    QLabel* speedValue_ = nullptr;
+    QLabel* speedMin_ = nullptr;
+    QLabel* speedMax_ = nullptr;
+    QLabel* speedNote_ = nullptr;
+    QSlider* speedSlider_ = nullptr;
+    QString speedModel_, speedRom_;  // what the slider chose, and the rom then
     QLineEdit* floppy_ = nullptr;
     QCheckBox* floppyReadOnly_ = nullptr;
     QLabel* otherBays_ = nullptr;
@@ -2379,7 +2680,9 @@ private:
     QLabel* closeOnShutDownNote_ = nullptr;
     QSpinBox* overrideMb_ = nullptr;
     QSpinBox* processorMultiplier_ = nullptr;
+    QWidget* blocksRow_ = nullptr;
     QCheckBox* translatedBlocks_ = nullptr;
+    std::array<QWidget*, 2> estimatedTiming_{};  // its box and note
     QSpinBox* displayWidth_ = nullptr;
     QSpinBox* displayHeight_ = nullptr;
     QComboBox* displaySlot_ = nullptr;

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "happymac/cpu/m68k/m68000.hpp"
@@ -17,6 +18,7 @@
 #include "happymac/devices/video/portable_display.hpp"
 #include "happymac/devices/serial/scc.hpp"
 #include "happymac/devices/scsi/scsi_bus.hpp"
+#include "happymac/devices/scsi/scsi_disk.hpp"
 #include "happymac/devices/floppy/swim.hpp"
 #include "happymac/devices/system/via.hpp"
 #include "happymac/machines/machine.hpp"
@@ -119,8 +121,11 @@ public:
     AppleSoundChip& sound() { return asc_; }
     // a plug in the sound out jack: its switch pulls the line low (GMFH ch. 13)
     void plugHeadphones(bool plugged) {
-        if (soundJackDriver_ < 0) soundJackDriver_ = soundJackLine_.addDriver();
-        soundJackLine_.driveTristate(soundJackDriver_, false, plugged);
+        // on the powerbook 100 that pin is the internal drive's /ID2
+        if (board_ == Board::Portable) {
+            if (soundJackDriver_ < 0) soundJackDriver_ = soundJackLine_.addDriver();
+            soundJackLine_.driveTristate(soundJackDriver_, false, plugged);
+        }
         asc_.setJackPlugged(plugged);
     }
 
@@ -180,6 +185,26 @@ public:
     Swim* swim() { return &swim_; }
     Iwm& iwm() { return swim_.iwm(); }
     ScsiBus* scsiBusOrNull() { return &scsiBus_; }
+
+    // --- the powerbook 100's scsi disk mode ---
+    // the adapter cable grounds HDI-30 pin 1 (its DN, "SCSI disk mode")
+    void connectScsiDiskAdapter(bool connected) {
+        if (board_ == Board::PowerBook100) scsiDiskAdapter_ = connected;
+    }
+    bool scsiDiskAdapterConnected() const { return scsiDiskAdapter_; }
+    // id 0 is the internal drive, on the power manager's P02 plane
+    void scsiDiskAttached(ScsiDisk& disk) {
+        if (board_ != Board::PowerBook100 || internalDisk_ ||
+            disk.deviceId() != kInternalDiskId)
+            return;
+        internalDisk_ = &disk;
+        updateInternalDiskPower();
+    }
+    // the internal drive's scsi id now, or nothing while off
+    std::optional<unsigned> internalDiskId() const {
+        if (!internalDisk_ || !internalDisk_->powered()) return std::nullopt;
+        return internalDisk_->deviceId();
+    }
 
     // keys by transition code, as the other adb machines
     void key(uint8_t transitionCode, bool down) {
@@ -365,7 +390,10 @@ private:
         pins.portDriven = [this](unsigned port, uint8_t low) {
             pmgrPortDriven(port, low);
         };
-        pins.inLevel = [] { return uint8_t(0xFF); };
+        // IN5 is the powerbook 100's /SCSI Disk Mode (derived from its rom)
+        pins.inLevel = [this] {
+            return uint8_t(scsiDiskAdapter_ ? 0xFFu & ~kInScsiDiskMode : 0xFFu);
+        };
         pins.analog = [this](unsigned channel) { return analogInput(channel); };
         pmgr_.setPins(pins);
         pmReqLine_.observe([this](bool) { pmgr_.portLevelChanged(3); });
@@ -453,11 +481,17 @@ private:
 
     void pmgrPortDriven(unsigned port, uint8_t low) {
         switch (port) {
+        case 0:
+            // the microcode pulls the pin low to switch the drive on
+            hardDiskPlane_ = (low & kP0HardDisk) != 0;
+            updateInternalDiskPower();
+            break;
         case 2:
             for (unsigned bit = 0; bit < 8; ++bit)
                 pmBus_[bit]->drive(pmBusDriver_[bit], (low & (1u << bit)) == 0);
             break;
         case 1: {
+            driveIdLow_ = low;
             // P1.4 is the 68HC000's /RESET
             cpuResetReleased_ = (low & 0x10u) == 0;
             updateCpuPower();
@@ -492,6 +526,19 @@ private:
         if (held == cpu_.heldInReset()) return;
         if (!held) resetDevices();
         cpu_.holdInReset(held);
+    }
+
+    // the internal drive takes its id from the /ID lines as it comes up
+    // /ID0 is P1.0, /ID1 is P1.7, /ID2 is via port B bit 6 (the rom's disk mode)
+    void updateInternalDiskPower() {
+        if (!internalDisk_) return;
+        if (!hardDiskPlane_) { internalDisk_->powerDown(scsiBus_); return; }
+        if (internalDisk_->powered()) return;
+        unsigned id = kInternalDiskId;
+        if (driveIdLow_ & 0x01u) id |= 1u;
+        if (driveIdLow_ & 0x80u) id |= 2u;
+        if (!soundJackLine_.level()) id |= 4u;
+        internalDisk_->powerUp(id, scsiBus_.seconds());
     }
 
     uint8_t analogInput(unsigned channel) {
@@ -555,7 +602,7 @@ private:
     ScsiBus scsiBus_;
     Ncr5380 scsi_{"SCSI", scsiBus_, 4, 9};
     AppleSoundChip asc_{"ASC"};
-    AdbKeyboard adbKeyboard_;
+    AdbKeyboard adbKeyboard_{AdbKeyboard::kStandard};
     AdbMouse adbMouse_;
 
     std::array<Signal*, 8> pmBus_{};
@@ -584,6 +631,14 @@ private:
     // nothing in the external sound jack
     Signal& soundJackLine_ = machine_.addSignal("vSndExt", Combine::Exclusive, true);
     int soundJackDriver_ = -1;
+    // port IN bit 5 and port P0 bit 2 of the power manager
+    static constexpr uint8_t kInScsiDiskMode = 0x20;
+    static constexpr uint8_t kP0HardDisk = 0x04;
+    static constexpr unsigned kInternalDiskId = 0;
+    bool scsiDiskAdapter_ = false;
+    bool hardDiskPlane_ = false;
+    uint8_t driveIdLow_ = 0;
+    ScsiDisk* internalDisk_ = nullptr;
     Signal& sccWReqLine_ = machine_.addSignal("vSCCWrReq", Combine::WiredAnd, true);
     Signal& scsiIrqSource_ = machine_.addSignal("SCSI IRQ", Combine::WiredOr);
     Signal& scsiIrqLine_ = machine_.addSignal("/SCSI IRQ", Combine::WiredAnd, true);

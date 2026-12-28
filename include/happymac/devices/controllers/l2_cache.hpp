@@ -33,8 +33,11 @@ public:
     }
     uint32_t bytes() const { return bytes_; }
     bool fitted() const { return bytes_ != 0; }
-    // the size pins the hmc latches at reset
+    // the size pins the hmc latches at reset; 1 MB takes the code 128 KB would
+    // (Workgroup Server 9150 DN table 3)
+    static constexpr uint8_t kMegabyteCode = 1;
     uint8_t sizePins() const {
+        if (bytes_ == 1u << 20) return kMegabyteCode;
         uint8_t code = 0;
         for (uint32_t b = bytes_; b > kSizeUnitBytes; b >>= 1) ++code;
         return code;
@@ -66,10 +69,8 @@ public:
         return stale_[i] ? data_.data() + i * kLineBytes : nullptr;
     }
 
-    // a write on the bus: a hit updates the line; a line holding another alias of
-    // the same storage keeps the old bytes and goes stale (A.1 4.3, 4.6)
-    // a rom write updates a hit only with L2ROMW (`romWrites`), and the rom stays as it was;
-    // null `bytes` is a dma write whose bytes land after this call (a stale hit keeps its own)
+    // a write on the bus updates a hit; another alias's line goes stale (A.1 4.3, 4.6)
+    // a rom write only with L2ROMW; null `bytes` is dma whose bytes land later
     void write(uint32_t a, unsigned n, const uint8_t* bytes, bool rom, bool romWrites, const Storage& storage) {
         if (!fitted()) return;
         const size_t i = index(a);
@@ -92,6 +93,12 @@ public:
     unsigned long long allocations() const { return allocations_; }
     unsigned long long hits() const { return hits_; }
     void countHit() { ++hits_; }
+    // the lines it holds, and lookups like ones already made, counted but not run
+    const std::vector<uint32_t>& tags() const { return tags_; }
+    void countAgain(unsigned long long hits, unsigned long long allocations) {
+        hits_ += hits;
+        allocations_ += allocations;
+    }
 
 private:
     static constexpr uint32_t kValid = 1;

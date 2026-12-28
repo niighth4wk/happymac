@@ -21,9 +21,7 @@ inline constexpr uint16_t kMfsSignature = 0xD2D7, kHfsSignature = 0x4244;
 // hfs keeps an alternate mdb and a reserved sector after its last block
 inline constexpr size_t kHfsTailSectors = 2;
 
-// a copying tool may drop a disk's unused tail sectors; the disk is the
-// standard size its own volume spans (hfs fills it to within a block), the missing
-// sectors unrecorded (zero). 0: not such an image
+// a copy without its unused tail sectors: the size its volume spans, or 0
 inline size_t trimmedDiskSize(const std::vector<uint8_t>& file) {
     const size_t n = file.size();
     if (n % kSectorBytes || n < kVolumeInfo + kSectorBytes) return 0;

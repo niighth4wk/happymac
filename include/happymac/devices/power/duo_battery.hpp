@@ -54,6 +54,10 @@ public:
         double runningWatts;
         // an intelligent pack answers register reads
         bool intelligent;
+        // the 3400's program also checks who answers, and reads the cells
+        bool identified;
+        // power at the lowest charger level
+        double chargerBaseWatts;
     };
 
     // the duo's pack, type 16
@@ -61,7 +65,7 @@ public:
         kType,
         {{{0.00, 110}, {0.03, 132}, {0.15, 175}, {0.25, 183}, {0.90, 200}, {1.00, 210}}},
         6.0, 14.0, 0.85, 50.0, 0.3, 0.5,
-        kChargerFullWatts, kEnergyJoules, kRunningWatts, false};
+        kChargerFullWatts, kEnergyJoules, kRunningWatts, false, false, 0};
 
     // the 190's packs: types 1-2 nickel, 3 lithium
     // volts = 7 + counts x 14 / 512 (rom $7EB0)
@@ -74,12 +78,24 @@ public:
         1,
         {{{0.00, 194}, {0.03, 216}, {0.15, 263}, {0.25, 271}, {0.90, 285}, {1.00, 296}}},
         7.0, 18.0, 0.85, 66.0, 0.3, 0.5,
-        k190ChargerFullWatts, k190EnergyJoules, k190RunningWatts, false};
+        k190ChargerFullWatts, k190EnergyJoules, k190RunningWatts, false, false, 0};
     static constexpr Pack k190LithiumPack{
         3,
         {{{0.00, 146}, {0.03, 205}, {0.10, 241}, {0.50, 285}, {0.90, 325}, {1.00, 344}}},
         5.0, 29.0, 1.0, 0.0, 1.0, 0.0,
-        k190ChargerFullWatts, k190EnergyJoules, k190RunningWatts, true};
+        k190ChargerFullWatts, k190EnergyJoules, k190RunningWatts, true, false, 0};
+    // the 3400's: the same cells; its program wants fixed answers from the pack (276EC1F1's unit, $AFFA, row 3 at $CC07)
+    // its two levels ($275, $276) fill it in four hours running, two off or asleep (3400 DN ch. 1)
+    static constexpr double k3400RunningLevel = 0x3E / 255.0, k3400FastLevel = 0xB9 / 255.0;
+    static constexpr double k3400RunningCharge = k190EnergyJoules / (kChargeEfficiency * 4.0 * 3600.0);
+    static constexpr Pack k3400LithiumPack = [] {
+        Pack p = k190LithiumPack;
+        p.identified = true;
+        const double slope = k3400RunningCharge / (k3400FastLevel - k3400RunningLevel);
+        p.chargerBaseWatts = k3400RunningCharge - slope * k3400RunningLevel;
+        p.chargerFullWatts = p.chargerBaseWatts + slope;
+        return p;
+    }();
 
     DuoBattery() { buildRom(); }
 
@@ -161,6 +177,18 @@ public:
         const double volts = 7.0 + voltageCounts() * 14.0 / 512.0;
         const double full = pack_.energyJoules / kQuarterWattHour;
         auto byte = [](double x) { return int(std::clamp(x + 0.5, 0.0, 254.0)); };
+        if (pack_.identified) switch (reg) {
+            case 0x10: return 0x1E;
+            case 0x12: return 0x0E;
+            case 0x14: return 0x10;
+            case 0x15: return 0x32;
+            case 0x16: return 0;
+            // a three byte write, each acknowledged
+            case 0x4F: case 0x01: case 0x29: return 0xAA;
+            // four cells, 20 mv a count: the row's limit, $DA, is then 4.36 v
+            case 0x9C: case 0x9D: case 0x9E: case 0x9F: return byte(volts / 4.0 / 0.02);
+            default: break;
+        }
         switch (reg) {
         case 0x13: return 0x10;
         case 0x20: return byte(full);
@@ -273,7 +301,8 @@ private:
     void step(double dt) {
         double heat = 0;
         if (charging()) {
-            const double watts = pack_.chargerFullWatts * double(conditions_.charger) / 255.0;
+            const double watts = pack_.chargerBaseWatts + (pack_.chargerFullWatts - pack_.chargerBaseWatts) *
+                                                              double(conditions_.charger) / 255.0;
             if (charge_ < 1.0) {
                 charge_ = std::min(1.0, charge_ + watts * kChargeEfficiency * dt / pack_.energyJoules);
                 heat = watts * kLossBelowFull;

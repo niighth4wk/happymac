@@ -96,6 +96,9 @@ public:
     bool secondBankFitted() const { return secondBankFitted_; }
     // one bank or two
     size_t videoRamWindow() const { return secondBankFitted_ ? 2 * kVideoRamBytes : kVideoRamBytes; }
+    // the duo dock answers for both banks, fitted or not: its roms' sizing has no bus error handler
+    void answerForBothBanks() { bothBanksAnswer_ = true; }
+    size_t decodedVideoRam() const { return bothBanksAnswer_ ? 2 * kVideoRamBytes : videoRamWindow(); }
 
     // other slot lines in $FEE0 0002 (duo dock)
     void setSlotLines(uint8_t lines, uint8_t low) {
@@ -323,7 +326,7 @@ private:
             if (c.kind == AccessKind::InterruptAck) return;
             const size_t window = owner.selectedBytes();
             if (window == 0 || a + c.size > window) {
-                if (a + c.size > owner.videoRamWindow()) return;
+                if (a + c.size > owner.decodedVideoRam()) return;
                 if (c.kind == AccessKind::Write) c.completeWrite();
                 else c.completeRead(0);
                 return;
@@ -353,6 +356,7 @@ private:
     uint8_t slotEnable_ = 0, interruptEnable_ = 0;
     uint8_t extraLines_ = 0, extraLow_ = 0;
     bool secondBankFitted_ = false;
+    bool bothBanksAnswer_ = false;
     uint32_t identity_ = 0;
     Signal* irq_ = nullptr;
     int irqDriver_ = 0;

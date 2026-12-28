@@ -122,6 +122,7 @@ uint32_t Ppc601::translatePage(uint32_t ea, uint32_t sr, Access access) {
         word1 |= kPteR;
         utlb_[2 * set + way] = TlbEntry{true, vsid, tag, word1};
         ++tlbWrites_;
+        ++utlbStamps_[set];
         entry = &utlb_[2 * set + way];
         // dcbz through w or i: r written, then the alignment exception
         if (access == Access::Dcbz && (word1 & kPteWriteThroughOrInhibit)) {
@@ -148,6 +149,7 @@ uint32_t Ppc601::translatePage(uint32_t ea, uint32_t sr, Access access) {
             writeHistory(pteAddress, word1, 2);
             entry->word1 |= kPteC;
             ++tlbWrites_;
+            ++utlbStamps_[set];
         }
     }
     accessWim_ = entry->word1 & kWimBits;
@@ -162,7 +164,7 @@ bool Ppc601::dataMemoFor(uint32_t ea, bool write, DataMemo& memo) {
     if (ioControllerSegment(sr)) return false;
     uint32_t physical = ea, wim = kWimDirect;
     bool utlb = false;
-    uint8_t set = 0, replace = 0;
+    uint8_t set = kNoUtlbSet, replace = 0;
     if (msr_ & msr601::kDT) {
         BlockMatch match;
         if (matchBlock(ea, match)) {
@@ -191,13 +193,17 @@ bool Ppc601::dataMemoFor(uint32_t ea, bool write, DataMemo& memo) {
             set = uint8_t(s);
         }
     }
-    if (wim & kWimI) return false;
-    uint8_t* bytes = fastBytes(physical, write);
-    if (!bytes) return false;
+    uint8_t* bytes = nullptr;
+    if (faster_) {
+        if (wim & kWimI) return false;
+        bytes = fastBytes(physical, write);
+        if (!bytes) return false;
+        bytes -= physical & kPageOffset;
+    }
     memo.page = ea >> kPageShift;
     memo.generation = dataMemoGeneration_;
-    memo.tlbWrites = tlbWrites_;
-    memo.host = bytes - (physical & kPageOffset);
+    memo.tlbStamp = utlbStamps_[set];
+    memo.host = bytes;
     memo.physical = physical & ~kPageOffset;
     memo.wim = uint8_t(wim);
     memo.utlb = utlb;
@@ -208,10 +214,12 @@ bool Ppc601::dataMemoFor(uint32_t ea, bool write, DataMemo& memo) {
 
 // tlbie: both entries of the set the address selects, and all the itlb (601UM 3.8.4, 6.1.12)
 void Ppc601::invalidateTlbSet(uint32_t ea) {
+    keepQueue();
     const uint32_t set = (ea >> kPageShift) & kUtlbSetMask;
     utlb_[2 * set].valid = false;
     utlb_[2 * set + 1].valid = false;
     ++tlbWrites_;
+    ++utlbStamps_[set];
     purgeItlb();
 }
 
@@ -333,23 +341,48 @@ bool Ppc601::lookUp(uint32_t ea, uint32_t& physical, bool translated) {
 
 // --- instructions (601UM 6.5.2, 5.4.4) ---
 
-// translateFetchPage's paths that raise nothing and walk no table: the itlb hit and msr[it]
-// clear. the itlb's order moves as the fetch would move it; false leaves the fetch to do it
+void Ppc601::keepQueue() {
+    if (queueKept_ || !(msr_ & msr601::kIT) || !fetchPageValid_ || (pc_ >> kPageShift) != fetchPage_) return;
+    if (fetchPageWim_ & kWimI) return;  // two words a fetch, not a sector (601UM 7.3.1.3)
+    queueNext_ = pc_ + 4;
+    queuePhysical_ = fetchPagePhysical_;
+    queueWim_ = fetchPageWim_;
+    queueKept_ = (queueNext_ & (kCacheSectorBytes - 1)) != 0;
+}
+
+// translateFetchPage's quiet paths: msr[it] clear, an itlb hit, a bat or a utlb hit;
+// false leaves the fetch to do it
 bool Ppc601::fetchPageQuiet(uint32_t ea) {
+    if (queueKept_) return false;  // the queue's words first
     uint32_t physical = ea;
     uint32_t wim = kWimDirect;
     if (msr_ & msr601::kIT) {
         const uint32_t sr = sr_[ea >> kSegmentShift];
         if (ioControllerSegment(sr)) return false;
-        const ItlbEntry* e = findItlb(ea);
-        if (!e) return false;
-        const bool allowed =
-            e->block ? blockAllows(e->protection, false)
-                     : accessAllowed((e->sr & ((msr_ & msr601::kPR) ? kSegmentKu : kSegmentKs)) != 0,
-                                     e->protection & kPtePp, false);
-        if (!allowed) return false;
-        physical = e->base | (ea & e->span);
-        wim = e->wim;
+        const uint32_t keyBit = (msr_ & msr601::kPR) ? kSegmentKu : kSegmentKs;
+        BlockMatch match;
+        if (const ItlbEntry* e = findItlb(ea)) {
+            if (!(e->block ? blockAllows(e->protection, false)
+                           : accessAllowed((e->sr & keyBit) != 0, e->protection & kPtePp, false)))
+                return false;
+            physical = e->base | (ea & e->span);
+            wim = e->wim;
+        } else if (matchBlock(ea, match)) {
+            if (!blockAllows(match.upper, false)) return false;
+            physical = match.physical;
+            wim = match.upper & kWimBits;
+            loadItlb(ItlbEntry{true, true, ea & ~match.span, match.span, match.base, wim, match.upper, sr});
+        } else {
+            const TlbEntry* const pair = &utlb_[2 * ((ea >> kPageShift) & kUtlbSetMask)];
+            const uint32_t vsid = sr & kSegmentVsid, tag = (ea >> kUtlbTagShift) & kUtlbTagMask;
+            const auto holds = [&](const TlbEntry& e) {
+                return e.valid && e.vsid == vsid && e.tag == tag && accessAllowed((sr & keyBit) != 0, e.word1 & kPtePp, false);
+            };
+            if (!holds(pair[0]) && !holds(pair[1])) return false;
+            physical = translatePage(ea, sr, Access::Fetch);
+            wim = accessWim_;
+            loadItlb(ItlbEntry{true, false, ea & ~kPageOffset, kPageOffset, physical & ~kPageOffset, wim, pageWord1_, sr});
+        }
     }
     fetchPageValid_ = true;
     fetchPage_ = ea >> kPageShift;
@@ -360,6 +393,17 @@ bool Ppc601::fetchPageQuiet(uint32_t ea) {
 
 uint32_t Ppc601::translateFetchPage(uint32_t ea) {
     static_assert(kPageShift == 12 && kPageOffset == 0xFFFu, "translateFetch's page");
+    if (queueKept_) {
+        // the next word in order was fetched before the change; a branch fetches anew
+        const bool queued = ea == queueNext_;
+        const uint32_t physicalPage = queuePhysical_;
+        queueNext_ += 4;
+        queueKept_ = queued && (queueNext_ & (kCacheSectorBytes - 1)) != 0;
+        if (queued) {
+            accessWim_ = queueWim_;
+            return physicalPage | (ea & kPageOffset);
+        }
+    }
     const uint32_t page = ea >> kPageShift;
     uint32_t physical = ea;
     uint32_t wim = kWimDirect;

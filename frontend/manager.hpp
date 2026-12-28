@@ -81,13 +81,16 @@ inline bool processAlive(qint64 pid) {
     CloseHandle(h);
     return alive;
 #else
-    Q_UNUSED(pid);
-    return false;
+    // a number used again by another program is not the machine
+    if (pid <= 0) return false;
+    const QString program = QFile::symLinkTarget(QString("/proc/%1/exe").arg(pid));
+    return QFileInfo(program).fileName().startsWith(
+        QFileInfo(QCoreApplication::applicationFilePath()).fileName());
 #endif
 }
 
 // bring a running machine's window to the front
-inline void raiseProcessWindow(qint64 pid) {
+inline void raiseProcessWindow(qint64 pid, const QString& folder) {
 #ifdef _WIN32
     struct Search { DWORD pid; HWND found; } search{DWORD(pid), nullptr};
     EnumWindows([](HWND w, LPARAM p) -> BOOL {
@@ -100,11 +103,15 @@ inline void raiseProcessWindow(qint64 pid) {
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
+    Q_UNUSED(folder);
     if (!search.found) return;
     if (IsIconic(search.found)) ShowWindow(search.found, SW_RESTORE);
     SetForegroundWindow(search.found);
 #else
+    // another program's window cannot be raised here: ask it to come forward
     Q_UNUSED(pid);
+    QFile request(folder + "/" + MachineConfig::kFrontRequestName);
+    if (request.open(QIODevice::WriteOnly)) request.close();
 #endif
 }
 
@@ -982,6 +989,7 @@ private:
                 };
                 follow(config.rom);
                 follow(config.declarationRom);
+                follow(config.vramCard);
                 for (QString& c : config.slotCards) follow(c);
                 follow(config.floppy);
                 follow(config.parameterRamFile);
@@ -1088,7 +1096,7 @@ private:
         Entry* e = selected();
         if (!e || !e->present) return;
         if (qint64 pid = runningPid(e->folder)) {
-            raiseProcessWindow(pid);
+            raiseProcessWindow(pid, e->folder);
             return;
         }
         QStringList args{"--machine-dir", QDir::toNativeSeparators(e->folder)};
@@ -1120,8 +1128,8 @@ private:
             request.close();
 #ifdef _WIN32
             AllowSetForegroundWindow(DWORD(pid));
+            raiseProcessWindow(pid, e->folder);
 #endif
-            raiseProcessWindow(pid);
             return;
         }
         SettingsDialog dialog(fresh, this);

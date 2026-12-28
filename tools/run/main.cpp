@@ -333,6 +333,8 @@ struct Options {
     bool runWhileOff = false;
     // --no-idle-skip: run every pass of an idle loop
     bool noIdleSkip = false;
+    // --estimated-timing: the experimental mode of a 603, 604 or 750
+    bool estimatedTiming = false;
     // --no-bursts: the host's loop around every instruction
     bool bursts = true;
     unsigned long long mouseAfter = 0;
@@ -357,12 +359,22 @@ struct Options {
     // --bay-disk FILE: the powerbook 190 bay ide module's disk
     std::string bayDisk;
     std::string bayDiskOut;
+    // --pc-card N:[sram:]FILE: a compactflash or an sram card in pc card socket N, 0 or 1, from power-on
+    std::vector<std::pair<unsigned, std::string>> pcCards;
+    // --bay-cd FILE|empty: the powerbook 1400's cd-rom module in the bay from power-on
+    std::string bayCd;
     // --pram-set OFF:VAL,...: bytes over --pram
     std::vector<std::pair<unsigned, uint8_t>> pramSet;
     // --card FILE: declaration rom, egret or power manager firmware
     std::string card;
     // --nubus-card SLOT:FILE: a card's declaration rom in a slot
     std::vector<std::pair<unsigned, std::string>> nubusCards;
+    // --card-monitor N, --card-vram-simms: the hpv card's (slot E of a 7100 or 8100),
+    // or a 9500's pci graphics card's (slots A to F)
+    unsigned cardMonitor = 0;
+    bool cardVramSimms = false;
+    std::string videoIn;  // bars, pal-bars, or a movie file (pal:FILE)
+    bool television = false;  // a television on the video output, `shotslot 0`
     // --display-card SLOT:WxH: the experimental display card
     struct DisplayCardFit { unsigned slot, width, height; };
     std::vector<DisplayCardFit> displayCards;
@@ -396,14 +408,19 @@ struct Options {
     bool instantDisk = false;
     // --video-card: the powerbook 190's external video card
     bool videoCard = false;
+    bool avCard = false;  // --av-card: a power macintosh g3's audio/video personality card
     // --comm-slot-ethernet: an ethernet card in the comm slot
     bool commSlotEthernet = false;
+    // --modem-ethernet: the powerbook 3400's ethernet and modem card there
+    bool modemEthernet = false;
     std::array<uint8_t, 6> ethernetAddress{0x00, 0x05, 0x02, 0x00, 0x00, 0x01};
     bool ethernetAddressGiven = false;
     // --cable N: ethernet on loopback cable N (1-8)
     unsigned cable = 0;
     // --host-network NET: route the cable to this computer's network, NET a /24 (10.0.2.0)
     std::string hostNetwork;
+    // --serial-cable N, --printer-cable N: the modem and the printer port on serial cable N (1-8)
+    unsigned serialCable = 0, printerCable = 0;
     // --scsi-cable N: the scsi bus on cable N (1-8)
     unsigned scsiCable = 0;
     // --vram KB, and --monitor N from the profile's list
@@ -419,15 +436,15 @@ struct Options {
 
 // one line of a --script: the hand on the mouse and keyboard
 struct Step {
-    enum Kind { Run, Goto, Move, Button, Shot, Say, Trace, Key, Peek, Report, Iic,
-                Disasm, Find, Power, Panel, Insert, Eject, CdInsert, Attach,
-                Snapshot, Restore, SaveSnap, LoadSnap, SaveDisk, Hash, Quit, Watch, Adapter, Battery, Bay, Debug,
+    enum Kind { Run, RunMs, Goto, Move, Button, Shot, Say, Trace, Key, Peek, Report, Iic,
+                Disasm, Find, Power, Panel, Insert, Eject, CdInsert, CdRelease, Attach,
+                Snapshot, Restore, SaveSnap, LoadSnap, SaveDisk, Hash, Quit, Watch, Adapter, Battery, Bay, PcCard, Monitor, Debug,
                 Poke, At, Go, Speed } kind = Run;
     long long a = 0, b = 0;
     std::string text;
 };
 
-// run N, goto X Y, move DX DY, down, up, shot FILE, shotslot SLOT FILE
+// run N, runms N (milliseconds, a powerpc machine), goto X Y, move DX DY, down, up, shot FILE, shotslot SLOT FILE
 // say TEXT, key C, keydown C, keyup C, disasm N ADDR, report
 // find VALUE, peek ADDR N, insert N FILE, eject N, trace N
 std::vector<Step> readScript(const std::string& path, bool& ok) {
@@ -449,6 +466,10 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
         if (w == "run") {
             std::sscanf(text.c_str(), "%*s %lld", &a);
             step.kind = Step::Run;
+            step.a = a;
+        } else if (w == "runms") {
+            std::sscanf(text.c_str(), "%*s %lld", &a);
+            step.kind = Step::RunMs;
             step.a = a;
         } else if (w == "goto") {
             std::sscanf(text.c_str(), "%*s %lld %lld", &a, &b);
@@ -486,11 +507,18 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.a = a;
             step.text = rest;
         } else if (w == "cdinsert") {
-            // `cdinsert ID FILE`: a disc in a running drive
-            std::sscanf(text.c_str(), "%*s %lld %399[^\r\n]", &a, rest);
+            // `cdinsert ID|ide FILE`: a disc in a running drive
+            if (std::sscanf(text.c_str(), "%*s ide %399[^\r\n]", rest) == 1) a = kIdeCdRom;
+            else std::sscanf(text.c_str(), "%*s %lld %399[^\r\n]", &a, rest);
             step.kind = Step::CdInsert;
             step.a = a;
             step.text = rest;
+        } else if (w == "cdrelease") {
+            // `cdrelease ID|ide`: the disc out by the release hole, locked or not
+            if (std::string(text).find("ide") != std::string::npos) a = kIdeCdRom;
+            else std::sscanf(text.c_str(), "%*s %lld", &a);
+            step.kind = Step::CdRelease;
+            step.a = a;
         } else if (w == "attach") {
             // `attach ID FILE`: a hard disk switched on while the machine runs
             std::sscanf(text.c_str(), "%*s %lld %399[^\r\n]", &a, rest);
@@ -550,11 +578,22 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.kind = Step::Battery;
             step.text = rest;
         } else if (w == "bay") {
-            // `bay [out|floppy|ide]`: the expansion bay's module
+            // `bay [out|floppy|ide|cd [FILE]]`: the expansion bay's module, or a disc for its cd-rom drive
             rest[0] = 0;
-            std::sscanf(text.c_str(), "%*s %399s", rest);
+            std::sscanf(text.c_str(), "%*s %399[^\r\n]", rest);
             step.kind = Step::Bay;
             step.text = rest;
+        } else if (w == "pccard") {
+            // `pccard N in [sram:]FILE|out|save FILE`: a compactflash or an sram card in socket N, or its contents to a file
+            rest[0] = 0;
+            std::sscanf(text.c_str(), "%*s %lli %399[^\r\n]", &a, rest);
+            step.kind = Step::PcCard;
+            step.a = a;
+            step.text = rest;
+        } else if (w == "monitor") {
+            // `monitor N`: plug in the profile's monitor N on a machine whose second screen has a connector
+            step.kind = Step::Monitor;
+            std::sscanf(text.c_str(), "%*s %lld", &step.a);
         } else if (w == "hash") {
             step.kind = Step::Hash;
         } else if (w == "speed") {
@@ -617,6 +656,11 @@ std::vector<Step> readScript(const std::string& path, bool& ok) {
             step.kind = Step::Peek;
             step.text = w;
             step.a = a;
+            step.b = 1;
+        } else if (w == "events") {
+            // `events`: the board's events by name since the last `events`, which began the count
+            step.kind = Step::Peek;
+            step.text = w;
             step.b = 1;
         } else if (w == "htab") {
             // `htab`: the 601's page table summed up
@@ -732,6 +776,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--floppy-write-back") o.floppyWriteBack = true;
         else if (a == "--run-while-off") o.runWhileOff = true;
         else if (a == "--no-idle-skip") o.noIdleSkip = true;
+        else if (a == "--estimated-timing") o.estimatedTiming = true;
         else if (a == "--no-bursts") o.bursts = false;
         else if (a == "--watch-device" && more) o.watchDevice = argv[++i];
             else if (a == "--disasm" && more) {
@@ -850,7 +895,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--disk-extra" && more) {
             const std::string spec = argv[++i];
             const size_t colon = spec.find(':');
-            if (colon == std::string::npos) {
+            if (colon != 1 || spec[0] < '0' || spec[0] > '7') {  // not a drive letter
                 std::printf("--disk-extra takes ID:FILE\n");
                 std::exit(1);
             }
@@ -863,8 +908,12 @@ Options parse(int argc, char** argv) {
         else if (a == "--cdrom" && more) {
             const std::string spec = argv[++i];
             const size_t colon = spec.find(':');
-            if (colon == std::string::npos) {
-                std::printf("--cdrom takes ID:FILE\n");
+            if (spec.rfind("ide:", 0) == 0) {
+                o.cdroms.emplace_back(kIdeCdRom, spec.substr(4));
+                continue;
+            }
+            if (colon != 1 || spec[0] < '0' || spec[0] > '7') {  // not a drive letter
+                std::printf("--cdrom takes ID:FILE, or ide:FILE for a bay on the IDE cable\n");
                 std::exit(1);
             }
             o.cdroms.emplace_back(
@@ -892,6 +941,16 @@ Options parse(int argc, char** argv) {
         else if (a == "--serve" && more) o.serve = argv[++i];
         else if (a == "--disk-out" && more) o.diskOut = argv[++i];
         else if (a == "--bay-disk" && more) o.bayDisk = argv[++i];
+        else if (a == "--bay-cd" && more) o.bayCd = argv[++i];
+        else if (a == "--pc-card" && more) {
+            const std::string spec = argv[++i];
+            const size_t colon = spec.find(':');
+            if (colon != 1 || (spec[0] != '0' && spec[0] != '1')) {
+                std::printf("--pc-card takes 0:FILE or 1:FILE\n");
+                std::exit(1);
+            }
+            o.pcCards.push_back({unsigned(spec[0] - '0'), spec.substr(2)});
+        }
         else if (a == "--bay-disk-out" && more) o.bayDiskOut = argv[++i];
         else if (a == "--pram-set" && more) {
             const std::string spec = argv[++i];
@@ -927,7 +986,9 @@ Options parse(int argc, char** argv) {
         else if (a == "--no-ethernet") o.noEthernet = true;
         else if (a == "--instant-disk") o.instantDisk = true;
         else if (a == "--video-card") o.videoCard = true;
+        else if (a == "--av-card") o.avCard = true;
         else if (a == "--comm-slot-ethernet") o.commSlotEthernet = true;
+        else if (a == "--modem-ethernet") o.modemEthernet = true;
         else if (a == "--ethernet-address" && more) {
             const std::string hex = argv[++i];
             if (hex.size() != 12 || hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
@@ -940,7 +1001,13 @@ Options parse(int argc, char** argv) {
         }
         else if (a == "--cable" && more) o.cable = unsigned(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--host-network" && more) o.hostNetwork = argv[++i];
+        else if (a == "--serial-cable" && more) o.serialCable = unsigned(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--printer-cable" && more) o.printerCable = unsigned(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--scsi-cable" && more) o.scsiCable = unsigned(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--card-monitor" && more) o.cardMonitor = unsigned(std::strtoul(argv[++i], nullptr, 0));
+        else if (a == "--card-vram-simms") o.cardVramSimms = true;
+        else if (a == "--video-in" && more) o.videoIn = argv[++i];
+        else if (a == "--television") o.television = true;
         else if (a == "--nubus-card" && more) {
             const std::string spec = argv[++i];
             const size_t colon = spec.find(':');
@@ -2484,6 +2551,21 @@ int main(int argc, char** argv) {
         case MachineKind::MacintoshPowerBook540c:
         case MachineKind::MacintoshPowerBook190:
         case MachineKind::MacintoshPowerBook190cs:
+        case MachineKind::MacintoshPowerBook5300:
+        case MachineKind::MacintoshPowerBook5300cs:
+        case MachineKind::MacintoshPowerBook5300c:
+        case MachineKind::MacintoshPowerBook5300ce:
+        case MachineKind::MacintoshPowerBookDuo2300c:
+        case MachineKind::MacintoshPowerBook1400cs_117:
+        case MachineKind::MacintoshPowerBook1400c_117:
+        case MachineKind::MacintoshPowerBook1400cs_133:
+        case MachineKind::MacintoshPowerBook1400c_133:
+        case MachineKind::MacintoshPowerBook1400cs_166:
+        case MachineKind::MacintoshPowerBook1400c_166:
+        case MachineKind::MacintoshPowerBook3400c_180:
+        case MachineKind::MacintoshPowerBook3400c_200:
+        case MachineKind::MacintoshPowerBook3400c_240:
+        case MachineKind::MacintoshPowerBookG3:
         case MachineKind::MacintoshPerforma600:
         case MachineKind::PowerMacintosh6100:
         case MachineKind::PowerMacintosh7100:
@@ -2492,6 +2574,52 @@ int main(int argc, char** argv) {
         case MachineKind::PowerMacintosh7100_80:
         case MachineKind::PowerMacintosh8100_100:
         case MachineKind::PowerMacintosh8100_110:
+        case MachineKind::WorkgroupServer9150_80:
+        case MachineKind::WorkgroupServer9150_120:
+        case MachineKind::PowerMacintosh5200_75:
+        case MachineKind::PowerMacintosh6200_75:
+        case MachineKind::PowerMacintosh5260_100:
+        case MachineKind::PowerMacintosh5260_120:
+        case MachineKind::PowerMacintosh7200_75:
+        case MachineKind::PowerMacintosh7200_90:
+        case MachineKind::PowerMacintosh9500_120:
+        case MachineKind::PowerMacintosh9500_132:
+        case MachineKind::PowerMacintosh7500_100:
+        case MachineKind::PowerMacintosh7600_120:
+        case MachineKind::PowerMacintosh7600_132:
+        case MachineKind::PowerMacintosh8500_120:
+        case MachineKind::PowerMacintosh8500_132:
+        case MachineKind::PowerMacintosh8500_150:
+        case MachineKind::PowerMacintosh7600_200:
+        case MachineKind::PowerMacintosh7300_166:
+        case MachineKind::PowerMacintosh7300_180:
+        case MachineKind::PowerMacintosh7300_200:
+        case MachineKind::PowerMacintosh8500_180:
+        case MachineKind::PowerMacintosh8600_200:
+        case MachineKind::PowerMacintosh8600_250:
+        case MachineKind::PowerMacintosh8600_300:
+        case MachineKind::PowerMacintosh9500_150:
+        case MachineKind::PowerMacintosh9500_200:
+        case MachineKind::PowerMacintosh9600_200:
+        case MachineKind::PowerMacintosh9600_300:
+        case MachineKind::PowerMacintosh9600_350:
+        case MachineKind::PowerMacintosh5400_100:
+        case MachineKind::PowerMacintosh5400_120:
+        case MachineKind::PowerMacintosh6400_180:
+        case MachineKind::PowerMacintosh6400_200:
+        case MachineKind::PowerMacintosh5500_225:
+        case MachineKind::PowerMacintosh5500_250:
+        case MachineKind::PowerMacintosh6500_225:
+        case MachineKind::PowerMacintosh6500_250:
+        case MachineKind::PowerMacintosh6500_275:
+        case MachineKind::PowerMacintosh6500_300:
+        case MachineKind::PowerMacintosh4400_200:
+        case MachineKind::PowerMacintoshG3_233:
+        case MachineKind::PowerMacintoshG3_266:
+        case MachineKind::PowerMacintoshG3_300:
+        case MachineKind::PowerMacintoshG3_333:
+        case MachineKind::PowerMacintoshG3AllInOne_233:
+        case MachineKind::PowerMacintoshG3AllInOne_266:
             // every machine but the compact ones goes through MachineHost
             return runHosted(o, std::move(*rom), *profile);
         case MachineKind::MacintoshPlus:

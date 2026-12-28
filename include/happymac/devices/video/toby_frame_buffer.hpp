@@ -253,9 +253,8 @@ private:
     Tick ticksPerFrame() const {
         const Tick rate = machine_->clock().masterRate();
         if (rate == 0) return 0;
-        return static_cast<Tick>(
-            (static_cast<unsigned long long>(rate) * kDotsPerLine *
-             kLinesPerFrame) / kPixelClock);
+        // in ticks throughout: a power macintosh's rate times a frame passes 64 bits
+        return rate * kDotsPerLine * kLinesPerFrame / kPixelClock;
     }
 
     // latch the interrupt each vertical blank

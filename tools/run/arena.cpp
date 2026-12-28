@@ -3,6 +3,8 @@
 
 #include "arena.hpp"
 
+#include "happymac/cpu/ppc/host_code.hpp"
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -228,6 +230,7 @@ bool save(Snapshot& into) {
 bool restore(const Snapshot& from) {
     if (!g_base || !from.data) return false;
     std::memcpy(g_base, from.data, from.size);
+    happymac::HostCode::clear();  // code written since is joined to blocks that are gone
     return true;
 }
 

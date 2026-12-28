@@ -25,6 +25,25 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 add_compile_options(-Wall -Wextra)
 add_compile_definitions(HAPPYMAC_PUBLIC)
 
+# profile-guided build, driven by tools/pgo.py: "generate", then "use"
+set(HAPPYMAC_PGO "" CACHE STRING "profile-guided build: generate, use, or empty")
+if(HAPPYMAC_PGO AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "A profile-guided build needs GCC, not ${CMAKE_CXX_COMPILER_ID}")
+endif()
+if(HAPPYMAC_PGO STREQUAL "generate")
+    add_compile_options(-fprofile-generate)
+    add_link_options(-fprofile-generate)
+    if(WIN32)
+        # the recording build passes COFF's section limit: big objects
+        add_compile_options(-Wa,-mbig-obj)
+    endif()
+elseif(HAPPYMAC_PGO STREQUAL "use")
+    # code the training never ran stays optimised as usual
+    add_compile_options(-fprofile-use -fprofile-partial-training -Wno-missing-profile)
+elseif(NOT HAPPYMAC_PGO STREQUAL "")
+    message(FATAL_ERROR "HAPPYMAC_PGO is generate, use or empty, not ${HAPPYMAC_PGO}")
+endif()
+
 # --- core -------------------------------------------------------------------
 add_library(happymac-core STATIC
     # core
@@ -72,12 +91,20 @@ add_library(happymac-core STATIC
     src/cpu/m68k/mc68040_mmu.cpp
     src/cpu/m68k/mc68881.cpp
     # cpu/ppc
+    src/cpu/ppc/ppc603.cpp
+    src/cpu/ppc/ppc603e.cpp
+    src/cpu/ppc/ppc604.cpp
+    src/cpu/ppc/ppc604e.cpp
+    src/cpu/ppc/ppc750.cpp
     src/cpu/ppc/ppc601.cpp
+    src/cpu/ppc/ppc601_blocks.cpp
+    src/cpu/ppc/ppc601_host.cpp
     src/cpu/ppc/ppc601_branch.cpp
     src/cpu/ppc/ppc601_disasm.cpp
     src/cpu/ppc/ppc601_float.cpp
     src/cpu/ppc/ppc601_idle.cpp
     src/cpu/ppc/ppc601_fast_blocks.cpp
+    src/cpu/ppc/host_code.cpp
     src/cpu/ppc/ppc601_jit.cpp
     src/cpu/ppc/ppc601_fpu.cpp
     src/cpu/ppc/ppc601_integer.cpp
@@ -109,7 +136,19 @@ add_library(happymac-core STATIC
     src/devices/power/m50753.cpp
     # devices/video
     src/devices/video/classic_video.cpp
+    src/devices/expansion/compact_flash_card.cpp
+    src/devices/expansion/pci1130.cpp
+    src/devices/expansion/sram_card.cpp
+    src/devices/video/ct65550.cpp
+    src/devices/video/ct65550_blitter.cpp
     src/devices/video/dafb.cpp
+    src/devices/video/mach64.cpp
+    src/devices/video/mach64_engine.cpp
+    src/devices/video/mach64_overlay.cpp
+    src/devices/video/mach64_pipe.cpp
+    src/devices/video/host_video.cpp
+    src/devices/video/mach64_capture.cpp
+    src/devices/video/mach64_master.cpp
     src/devices/video/pangola.cpp
     src/devices/video/wd90c26.cpp
     # devices/floppy
@@ -121,18 +160,22 @@ add_library(happymac-core STATIC
     src/devices/floppy/twiggy_drive.cpp
     # devices/scsi
     src/devices/scsi/ncr5380.cpp
+    src/devices/scsi/mesh.cpp
     src/devices/scsi/ncr53c96.cpp
     src/devices/scsi/scsi_cable.cpp
     src/devices/scsi/scsi_cdrom.cpp
     src/devices/scsi/prodrive_mechanism.cpp
     src/devices/scsi/scsi_disk.cpp
     # devices/network
+    src/devices/network/dec21041.cpp
     src/devices/network/dp8390.cpp
     src/devices/network/ethernet_cable.cpp
     src/devices/network/host_router.cpp
     src/devices/network/sonic.cpp
     # devices/serial
     src/devices/serial/scc.cpp
+    src/devices/serial/modem.cpp
+    src/devices/serial/serial_cable.cpp
     src/devices/serial/nub_host.cpp
     # media
     src/media/cd_disc.cpp
@@ -157,7 +200,7 @@ add_library(happymac-core STATIC
 target_include_directories(happymac-core PUBLIC include)
 # the ethernet cable between machines is a loopback udp socket
 if(WIN32)
-    target_link_libraries(happymac-core PUBLIC ws2_32)
+    target_link_libraries(happymac-core PUBLIC ws2_32 ole32)
 endif()
 
 # --- the program ------------------------------------------------------------

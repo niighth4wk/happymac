@@ -215,9 +215,7 @@ constexpr size_t kFooterIdAt = 68;
 std::optional<std::vector<uint8_t>> readFileBytes(const std::string& path) {
     FILE* f = openFile(path, "rb");
     if (!f) return std::nullopt;
-    std::fseek(f, 0, SEEK_END);
-    const long length = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    const int64_t length = fileLength(f);
     if (length <= 0) { std::fclose(f); return std::nullopt; }
     std::vector<uint8_t> bytes(static_cast<size_t>(length));
     const size_t read = std::fread(bytes.data(), 1, bytes.size(), f);
@@ -395,9 +393,7 @@ std::optional<DiskImage> DiskImage::load(const std::string& path,
                                          std::string* why) {
     FILE* f = openFile(path, "rb");
     if (!f) { fail(why, "the file could not be opened"); return std::nullopt; }
-    std::fseek(f, 0, SEEK_END);
-    const long length = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    const int64_t length = fileLength(f);
     if (length <= 0) {
         std::fclose(f);
         fail(why, "the file is empty");

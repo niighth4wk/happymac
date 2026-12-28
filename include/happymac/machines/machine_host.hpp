@@ -19,15 +19,18 @@
 #include "happymac/devices/adb/egret.hpp"
 #include "happymac/devices/ide/ata_disk.hpp"
 #include "happymac/devices/video/classic_video.hpp"
+#include "happymac/devices/video/video_input.hpp"
 #include "happymac/devices/sound/dfac2.hpp"
 #include "happymac/devices/floppy/floppy_drive.hpp"
 #include "happymac/devices/system/real_time_clock.hpp"
 #include "happymac/devices/scsi/scsi_bus.hpp"
 #include "happymac/devices/scsi/scsi_disk.hpp"
+#include "happymac/devices/ide/atapi_cdrom.hpp"
 #include "happymac/devices/scsi/scsi_cdrom.hpp"
 #include "happymac/devices/serial/scc.hpp"
 #include "happymac/devices/expansion/display_card.hpp"
 #include "happymac/devices/expansion/nubus_slots.hpp"
+#include "happymac/devices/expansion/pc_card.hpp"
 #include "happymac/devices/network/sonic.hpp"
 #include "happymac/devices/system/via.hpp"
 #include "happymac/devices/video/toby_frame_buffer.hpp"
@@ -39,6 +42,8 @@
 #include "happymac/core/rom_image.hpp"
 
 namespace happymac {
+
+class Modem;
 
 // what a machine puts on a screen; null pixels when nothing shows
 struct DisplayFrame {
@@ -99,6 +104,10 @@ public:
     virtual void onCodecSample(std::function<void(int16_t, int16_t)>) {}
     // a board whose codec takes the internal cd drive's line out; false if none
     virtual bool attachCdAudio(const ScsiCdRom&) { return false; }
+    // the cd-rom bay's drive on the ide cable, before power-on; false where the bay is scsi
+    virtual bool attachIdeCdRom(AtapiCdRom&) { return false; }
+    // the drive in the bay's cd-rom module, expansion bay module 3; null where there is none
+    virtual ScsiCdRom* bayCdRom() { return nullptr; }
     // a source in a codec's sound input jack, a level in [-1, 1] each codec frame;
     // null unplugs; false where no codec jack is modelled (the asc's is soundChip())
     virtual bool plugSoundInput(std::function<double()>) { return false; }
@@ -123,6 +132,10 @@ public:
 
     // what is on the screen now
     virtual DisplayFrame display() = 0;
+    // a source on the video input, null to unplug it; false: no such input
+    virtual bool connectVideoInput(VideoSource*) { return false; }
+    // a television on the video output, a screen of its own; false where there is no such output
+    virtual bool connectTelevision(bool) { return false; }
     // frames the video timing has completed; the frontend paces by it
     virtual unsigned long long frameCount() = 0;
 
@@ -137,6 +150,8 @@ public:
     virtual unsigned slotCardSlot(size_t) { return 0; }
     // whether the i-th is the happymac display card (experimental)
     virtual bool slotCardIsDisplayCard(size_t) { return false; }
+    // the i-th card's own name; null for a macintosh ii video card or a display card
+    virtual const char* slotCardName(size_t) { return nullptr; }
     // the i-th card's display card, for an instrument; null otherwise
     virtual HappyMacDisplayCard* slotDisplayCard(size_t) { return nullptr; }
     virtual DisplayFrame slotCardDisplay(size_t) { return DisplayFrame{}; }
@@ -160,8 +175,10 @@ public:
     virtual void fitPagedMmu(bool) {}
     // headphones in the sound out jack, where the machine is modelled with one
     virtual void plugHeadphones(bool) {}
-    // the faster processor's translated blocks, where it has them (they change no result)
+    // a powerpc's translated blocks, where it has them (they change no result)
     virtual void setTranslatedBlocks(bool) {}
+    // the experimental estimated timing of a 603, 604 or 750
+    virtual void setEstimatedTiming(bool) {}
     // a microcontroller running ahead of the board between its port writes, exactly; off to compare
     virtual void setMicrocontrollerRunAhead(bool) {}
     // the machine's Egret or Cuda, for instruments; none without one
@@ -170,8 +187,13 @@ public:
     virtual void fitMc68Lc040(bool) {}
     // build with or without ethernet, where optional; before power-on
     virtual void fitEthernet(bool) {}
+    // the pci powerbooks' ethernet and modem card, in that card's place
+    virtual void fitModemEthernet(bool) {}
+    virtual Modem* internalModem() { return nullptr; }
     // an optional external video card; before power-on
     virtual void fitVideoCard(bool) {}
+    // the g3's audio/video personality card, before power-on
+    virtual void fitAvCard() {}
     // a backlit panel's brightness slider, $00-$FF
     virtual void setBrightnessSlider(uint8_t) {}
     // plug the power adapter in or out
@@ -187,10 +209,20 @@ public:
     // the disk in the bay's ide module
     virtual bool fitBayIdeDisk(std::vector<uint8_t>) { return false; }
     virtual AtaDisk* bayIdeDisk() { return nullptr; }
+    // a powerbook's pc card sockets; a card goes in and out of one while running
+    virtual unsigned pcCardSockets() { return 0; }
+    virtual bool insertPcCard(unsigned, std::vector<uint8_t>, PcCardKind = PcCardKind::CompactFlash) { return false; }
+    virtual void removePcCard(unsigned) {}
+    virtual PcCard* pcCard(unsigned) { return nullptr; }
+    virtual std::string pcCardReport(unsigned) { return {}; }
+    // the machine pushed a card out; it stays readable until the card is removed
+    virtual void onPcCardEjected(std::function<void(unsigned)>) {}
     // fit or remove the hdi-30 scsi disk adapter; counts at start-up
     virtual void connectScsiDiskAdapter(bool) {}
     // connect one of the profile's monitors
     virtual void connectMonitor(const Monitor&) {}
+    // a second screen's connector, whose cable goes in and out while it runs
+    virtual bool monitorPlugsIn() { return false; }
     // the scsi bus, or null for a machine with none
     virtual ScsiBus* scsiBus() = 0;
     // the external scsi bus, where the profile has one
@@ -242,6 +274,8 @@ public:
     virtual Sonic* pdsSonic() { return nullptr; }
     // the built-in ethernet's station address, before power-on
     virtual void setEthernetAddress(const std::array<uint8_t, 6>&) {}
+    // the prefix apple's driver for that port accepts
+    virtual std::array<uint8_t, 3> ethernetPrefix() const { return {0x08, 0x00, 0x07}; }
     // the first etherTalk nb card, or null
     virtual EtherTalkNbCard* slotEthernetCard() { return nullptr; }
     // the ethernet controller, wherever it is, or null

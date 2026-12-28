@@ -30,6 +30,8 @@ public:
     static constexpr uint32_t kSoundLowWindow = 0x8, kSoundLowBytes = 0x8;  // +8 to +$F
     static constexpr uint32_t kSoundWindow = 0x10, kSoundBytes = 0x10;      // +$10 to +$1F
     static constexpr uint32_t kSoundFrames = 0x8;          // frames a buffer, 2 bytes high first
+    // samples (10:2); the rest is hardwired to 0 (PDM ERS, AMIC p. 43)
+    static constexpr uint8_t kSoundFramesHighBits = 0x07, kSoundFramesLowBits = 0xFC;
     static constexpr uint32_t kSoundPosition = 0xC;        // 3 bytes: the output's offset in its buffer
     static constexpr unsigned kSoundPositionShift = 6;     // the rom masks bits 17-6
     static constexpr uint32_t kSoundOutputControl = 0x10;  // bit 0 runs output; bits 1-2 the rate
@@ -39,27 +41,28 @@ public:
     static constexpr uint8_t kSoundRun = 1u << 0;
     static constexpr uint8_t kSoundRateBits = 0x06;
     static constexpr uint8_t kSoundRate44k = 0x04;  // the driver: $04 is 44.1 kHz, else 22.05
+    static constexpr uint8_t kSoundRate29k = 0x02;  // PDM ERS, AMIC p. 44
     static constexpr uint8_t kSoundRate22k = 0x00;
     // output buffers at the dma base (the rom and driver: +$1_0000, +$1_2000), each with its flag
     static constexpr uint32_t kSoundOutputBuffer[2] = {0x10000, 0x12000};
     static constexpr uint8_t kSoundBufferPlayed[2] = {1u << 6, 1u << 7};
-    static constexpr uint8_t kSoundPlayedBits = 0xC0;
-    // bit 5 too is cleared by writing 1: the system's driver refills only with it clear (derived)
+    // the other buffer ended with this one's flag still set (PDM ERS, AMIC p. 45)
+    static constexpr uint8_t kSoundUnderrun = 1u << 5;
     static constexpr uint8_t kSoundStatusFlags = 0xE0;
-    static constexpr uint8_t kSoundStatusEnables = 0x0E;
-    static constexpr unsigned kSoundOutputInterruptBit = 9;  // hwAmicSOUT (AMICEqu.a)  // the driver sets them with output
+    static constexpr unsigned kSoundOutputInterruptBit = 9;  // hwAmicSOUT (AMICEqu.a)
     // sound input into buffers at +$C000 and +$E000 (PDM ERS figure 13)
     static constexpr uint8_t kSoundInputRun = 1u << 7;
     static constexpr uint32_t kSoundInputBuffer[2] = {0xC000, 0xE000};
     static constexpr uint8_t kSoundInputFilled[2] = {1u << 6, 1u << 7};
     static constexpr uint8_t kSoundInputOverflow = 1u << 5, kSoundInputCodecStatus = 1u << 4;
     static constexpr uint8_t kSoundInputFlags = 0xF0;
-    static constexpr unsigned kSoundInputEnableShift = 4;  // each flag's enable four bits below
+    static constexpr unsigned kSoundEnableShift = 4;  // each flag's enable four bits below, output's too
     static constexpr unsigned kSoundInputInterruptBit = 8;
     static constexpr unsigned kSoundFrameBytes = 4;      // 16-bit left, 16-bit right
-    // a frame is 1024 cycles of the 45.1584 MHz oscillator at 44.1 kHz
+    // a frame is 1024 cycles of the 45.1584 MHz oscillator at 44.1 kHz: 8, 12 or 16 x 128
     static constexpr Hertz kSoundClock = 45'158'400;
-    static constexpr unsigned kSoundCyclesPerFrame44k = 1024, kSoundCyclesPerFrame22k = 2048;
+    static constexpr unsigned kSoundCyclesPerFrame44k = 1024, kSoundCyclesPerFrame29k = 1536,
+                              kSoundCyclesPerFrame22k = 2048;
     // video control, as the sonora's (Apple's ROM source, HardwarePrivateEqu.a, SonoraPrimaryInit.a)
     static constexpr uint32_t kVideoBase = 0x50F28000;
     // a diagnostic register; bit 0 the EMMO pin (the rom fails at startup on 0)
@@ -148,6 +151,12 @@ public:
     // the enables figure 2-2 names: slot bits 6-2; flags bits 6-5 and 3-0
     static constexpr uint8_t kSlotEnableBits = 0x7C, kInterruptEnableBits = 0x6F;
     static constexpr uint8_t kSlotFixedOnes = 0x03;
+    // the workgroup server 9150's fat amic: slots 4 and 5 in bits 1 and 0 as well, and
+    // bit 5 of both scsi controls telling its revision (9150 DN, figure 1 and p. 7)
+    enum class Kind : uint8_t { Amic, Fat1, Fat2 };
+    static constexpr uint8_t kFatSlotBits = 0x03, kFatRevisionBit = 1u << 5;
+    void setKind(Kind k) { kind_ = k; }
+    bool fat() const { return kind_ != Kind::Amic; }
     static constexpr uint8_t kVia2AnySlot = 1u << 1;
     static constexpr uint8_t kVia2Irq = 1u << 7;
     // the monitor code in the video mode register; bit 7 blanks (DepVideoEqu.a)
@@ -219,13 +228,13 @@ public:
         if (overrun && channel == kEthernetReceive) status_[channel] |= kDmaOverrun;
         updateDmaSource();
     }
-    // sound output's request: a buffer played, with an enable set (derived)
+    // sound output's request: a flag with its enable (PDM ERS, AMIC p. 46)
     bool soundOutputInterrupt() const {
-        return (soundStatus_ & kSoundPlayedBits) && (soundStatus_ & kSoundStatusEnables);
+        return soundStatus_ & kSoundStatusFlags & uint8_t(soundStatus_ << kSoundEnableShift);
     }
     // sound input's request: a flag with its enable
     bool soundInputInterrupt() const {
-        return soundInputStatus_ & kSoundInputFlags & uint8_t(soundInputStatus_ << kSoundInputEnableShift);
+        return soundInputStatus_ & kSoundInputFlags & uint8_t(soundInputStatus_ << kSoundEnableShift);
     }
     // ISR1:ISR0: each channel's interrupt flag at its bit, sound output at hwAmicSOUT
     uint16_t interruptStatus() const {
@@ -268,9 +277,7 @@ public:
     unsigned long long soundFramesRecorded() const { return framesRecorded_; }
     // the codec's serial frame, one sample period; 0 for a rate not built
     Tick soundFrameTicks() const {
-        if (!rateBuilt()) return 0;
-        return oscillatorCycle_ * ((soundOutput_ & kSoundRateBits) == kSoundRate44k ? kSoundCyclesPerFrame44k
-                                                                                   : kSoundCyclesPerFrame22k);
+        return oscillatorCycle_ * soundFrameCycles();
     }
     // --- the scsi channel: words between the 53C96's fifo and memory under DREQ ---
     // the board pumps it while it runs (each start, and each DREQ)
@@ -461,23 +468,25 @@ public:
         restartVideoTiming();
     }
     // slots $B-$E as bits 2-5; the pds is slot $E (DN figure 2-2)
+    // and on a fat amic slot $A as bit 1 (9150 DN figure 1)
     static constexpr unsigned kFirstSlot = 0xB, kLastSlot = 0xE, kFirstSlotBit = 2;
     void setSlotInterrupt(unsigned slot, bool asserted) {
-        if (slot < kFirstSlot || slot > kLastSlot) return;
-        const uint8_t bit = uint8_t(1u << (slot - kFirstSlot + kFirstSlotBit));
+        if (slot < kFirstSlot - (fat() ? 1 : 0) || slot > kLastSlot) return;
+        const uint8_t bit = uint8_t(1u << (slot + kFirstSlotBit - kFirstSlot));
         slotAsserted_ = asserted ? uint8_t(slotAsserted_ | bit) : uint8_t(slotAsserted_ & ~bit);
         updateVia2();
     }
     // slot register: bit 6 vbl, low while pending (SonoraDriver.a WaitVSync)
     uint8_t slotInterrupts() const {
         uint8_t v = uint8_t(kSlotFixedOnes | (kSlotLines & ~kSlotVbl & ~slotAsserted_));
+        if (fat()) v = uint8_t(v & ~(slotAsserted_ & kFatSlotBits));
         if (!vblPending()) v |= kSlotVbl;
         return v;
     }
     // interrupt flag register: the inputs, any enabled slot, and bit 7 any enabled flag
     uint8_t via2Flags() const {
         uint8_t f = via2Inputs_;
-        if (uint8_t(~slotInterrupts()) & slotEnable_ & kSlotLines) f |= kVia2AnySlot;
+        if (uint8_t(~slotInterrupts()) & slotEnable_ & slotEnableBits()) f |= kVia2AnySlot;
         if (f & enable_ & uint8_t(~kEnableSet)) f |= kVia2Irq;
         return f;
     }
@@ -596,6 +605,15 @@ private:
         for (uint32_t r : kDataRegisterOffsets) if (offset == r) return true;
         return offset == kReceiveHead || offset == kScsiBControl;
     }
+    static bool soundRegisterNamed(uint32_t offset) {
+        return offset == kSoundFrames || offset == kSoundFrames + 1 ||
+               (offset >= kSoundPosition && offset < kSoundPosition + 3) || offset == kSoundOutputControl ||
+               offset == kSoundInputControl || offset == kSoundInputStatus || offset == kSoundOutputStatus;
+    }
+    static bool laneNamed(uint32_t address) {
+        return address >= kDmaBase && address < kDmaBase + kDmaBytes ? dmaRegisterNamed(address - kDmaBase)
+                                                                     : soundRegisterNamed(address - kSoundBase);
+    }
 
     // scsi channel b: its base reads back, its pointer is read only, and its control
     // acts as channel a's (PDM ERS 4.8.1, "identical to the first")
@@ -613,7 +631,7 @@ private:
         }
         if (offset != kScsiBControl) return false;
         if (!write) {
-            c.completeRead(scsiBControl_);
+            c.completeRead(fatRevision(scsiBControl_));
             return true;
         }
         // as channel a: no bytes held past each word, so a flush ends at once
@@ -627,10 +645,9 @@ private:
     }
 
     // a wide access reaches each lane's register; empty lanes read 0
-    void dmaLanes(BusCycle& c, uint32_t address, bool write) {
-        const uint32_t first = address - kDmaBase;
-        if (!dmaRegisterNamed(first)) {
-            if (notBuilt_) notBuilt_("an AMIC DMA access whose first byte no register holds");
+    void wideAccess(BusCycle& c, uint32_t address, bool write) {
+        if (!laneNamed(address)) {
+            if (notBuilt_) notBuilt_("a wide AMIC access whose first byte no register holds");
             if (write) c.completeWrite();
             else c.completeRead(0);
             return;
@@ -638,7 +655,7 @@ private:
         uint32_t value = 0;
         for (unsigned i = 0; i < c.size; ++i) {
             const unsigned shift = 8u * (c.size - 1u - i);
-            if (!dmaRegisterNamed(first + i)) continue;
+            if (!laneNamed(address + i)) continue;
             BusCycle lane;
             lane.address = address + i;
             lane.size = 1;
@@ -668,10 +685,8 @@ private:
     // the offset over the dma base as it is now (derived)
     uint32_t floppyBufferAddress() const { return (dmaBase() & ~(kDmaAlignment - 1)) | floppyOffset_; }
 
-    // the floppy base's bytes: all four read, the low two written (SonySWIM3AMIC.a)
-    // an scc channel's control: IF cleared by writing 1; a reset clears run, IF, the
-    // pointer and the counter, then itself; FROZEN reads the pause at once, since the
-    // engine moves each byte whole (AMIC spec "SCC")
+    // the floppy base: four bytes read, the low two written (SonySWIM3AMIC.a)
+    // an scc channel's control: IF clears by a 1, a reset clears run, IF, pointer and count (AMIC spec "SCC")
     void sccControl(BusCycle& c, unsigned i, bool write) {
         if (!write) {
             uint8_t v = uint8_t(control_[i] | status_[i]);
@@ -790,14 +805,18 @@ private:
         if (soundEvent_ && scheduler_) scheduler_->cancel(soundEvent_);
         soundEvent_ = 0;
     }
-    bool rateBuilt() const {
-        const uint8_t rate = soundOutput_ & kSoundRateBits;
-        return rate == kSoundRate44k || rate == kSoundRate22k;
+    // 0 for the rate field's fourth code, which the specification leaves out
+    unsigned soundFrameCycles() const {
+        switch (soundOutput_ & kSoundRateBits) {
+            case kSoundRate44k: return kSoundCyclesPerFrame44k;
+            case kSoundRate29k: return kSoundCyclesPerFrame29k;
+            case kSoundRate22k: return kSoundCyclesPerFrame22k;
+            default: return 0;
+        }
     }
+    bool rateBuilt() const { return soundFrameCycles() != 0; }
     void scheduleFrame() {
-        const unsigned cycles = (soundOutput_ & kSoundRateBits) == kSoundRate44k ? kSoundCyclesPerFrame44k
-                                                                                 : kSoundCyclesPerFrame22k;
-        soundEvent_ = scheduler_->scheduleAfter(oscillatorCycle_ * cycles, [this] {
+        soundEvent_ = scheduler_->scheduleAfter(soundFrameTicks(), [this] {
             soundEvent_ = 0;
             playFrame();
         }, "sound dma frame");
@@ -813,6 +832,7 @@ private:
         ++framesPlayed_;
         if (++frameIndex_ == frames) {
             frameIndex_ = 0;
+            if (soundStatus_ & kSoundBufferPlayed[bufferIndex_ ^ 1]) soundStatus_ |= kSoundUnderrun;
             soundStatus_ |= kSoundBufferPlayed[bufferIndex_];
             bufferIndex_ ^= 1;
             updateDmaSource();
@@ -870,7 +890,7 @@ private:
                          : offset == kSoundInputControl ? &soundInput_
                                                         : nullptr;
         if (plain) {
-            // read back as written (the driver compares them)
+            // read back as held (the driver compares them)
             if (!write) {
                 c.completeRead(*plain);
                 return true;
@@ -884,7 +904,7 @@ private:
                 c.completeWrite();
                 return true;
             }
-            *plain = v;
+            *plain = v & (offset == kSoundFrames ? kSoundFramesHighBits : kSoundFramesLowBits);
             c.completeWrite();
             return true;
         }
@@ -934,8 +954,10 @@ private:
         const bool write = c.kind == AccessKind::Write;
         if (address >= kPseudoVia2Base && address < kPseudoVia2Base + kWindowBytes)
             address = kPseudoVia2Base + (address & kPseudoVia2Select);
-        if (c.size > 1 && c.size <= 4 && address >= kDmaBase && address < kDmaBase + kDmaBytes) {
-            dmaLanes(c, address, write);
+        if (c.size > 1 && c.size <= 4 &&
+            ((address >= kDmaBase && address < kDmaBase + kDmaBytes) ||
+             (address >= kSoundBase + kSoundLowWindow && address < kSoundBase + kSoundWindow + kSoundBytes))) {
+            wideAccess(c, address, write);
             return;
         }
         if (floppyBaseAccess(c, address, write)) return;
@@ -967,6 +989,10 @@ private:
                 if (address != kDmaBase + kChannelControls[i]) continue;
                 if (i == kEthernetTransmit && !transmitAccess(c, write)) return;
                 if (i == kFloppy && !floppyAccess(c, write)) return;
+                if (i == kScsi && !write && fat()) {
+                    c.completeRead(fatRevision(control_[kScsi]));
+                    return;
+                }
                 if (i == kScsi && write) {
                     // the engine holds no bytes past each word it moves: a flush ends at once
                     const uint8_t v = uint8_t(c.data & ~kScsiFlush);
@@ -1081,7 +1107,7 @@ private:
                                                                                 : nullptr;
             if (enable) {
                 // only the bits figure 2-2 names hold an enable; the ones it shows as 0 read 0
-                const uint8_t held = enable == &slotEnable_ ? kSlotEnableBits : kInterruptEnableBits;
+                const uint8_t held = enable == &slotEnable_ ? slotEnableBits() : kInterruptEnableBits;
                 const uint8_t bits = uint8_t(c.data) & held;
                 *enable = (c.data & kEnableSet) ? uint8_t(*enable | bits) : uint8_t(*enable & ~bits);
                 updateVia2();
@@ -1140,6 +1166,12 @@ private:
     uint8_t videoMode_ = 0, videoDepth_ = 0, videoSense_ = kSenseDriveMask;
     const Monitor* monitor_ = &kMonitorNone;
     uint8_t via2Inputs_ = 0;
+    Kind kind_ = Kind::Amic;
+    uint8_t slotEnableBits() const { return uint8_t(kSlotEnableBits | (fat() ? kFatSlotBits : 0)); }
+    uint8_t fatRevision(uint8_t control) const {
+        if (!fat()) return control;
+        return uint8_t((control & ~kFatRevisionBit) | (kind_ == Kind::Fat2 ? kFatRevisionBit : 0));
+    }
     uint8_t slotAsserted_ = 0;  // slot pins asserted, as slot register bits
     Hertz masterRate_ = 0;
     Tick videoOrigin_ = 0;

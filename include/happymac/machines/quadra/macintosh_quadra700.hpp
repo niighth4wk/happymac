@@ -876,18 +876,26 @@ private:
         const std::string& name() const override { return name_; }
         bool isMemory() const override { return true; }  // Device::isMemory
         void access(BusCycle& c, Address a) override {
-            if (mac.isQuadra900Board()) { access900(c, a); return; }
+            Address at = 0;
+            if (Ram* bank = bankAt(a, at)) bank->access(c, at);
+            else mac.emptyBank_.access(c, 0);
+        }
+        uint8_t* lineAt(Address a, bool write) override {
+            Address at = 0;
+            Ram* bank = bankAt(a, at);
+            return bank ? bank->lineAt(at, write) : nullptr;
+        }
+        Ram* bankAt(Address a, Address& at) {
+            if (mac.isQuadra900Board()) return bankAt900(a, at);
             const Address base = mac.mcu_.bankBBase();
-            if (a >= base && a - base < kBankSpace) {
-                if (mac.bankB_) mac.bankB_->access(c, (a - base) % mac.bankB_->size());
-                else mac.emptyBank_.access(c, 0);
-                return;
-            }
-            if (a < base) { mac.bankA_->access(c, a % mac.bankA_->size()); return; }
-            mac.emptyBank_.access(c, 0);
+            Ram* bank = nullptr;
+            if (a < base) bank = mac.bankA_.get();
+            else if (a - base < kBankSpace) bank = mac.bankB_.get();
+            if (bank) at = Address((a < base ? a : a - base) % bank->size());
+            return bank;
         }
         // the 900's four banks: the highest start at or below wins
-        void access900(BusCycle& c, Address a) {
+        Ram* bankAt900(Address a, Address& at) {
             unsigned owner = 0;
             Address start = 0;
             for (unsigned b = 1; b < 4; ++b) {
@@ -895,8 +903,9 @@ private:
                 if (base <= a && base >= start) { owner = b; start = base; }
             }
             Ram* bank = owner == 0 ? mac.bankA_.get() : mac.banks900_[owner].get();
-            if (bank && a - start < kBankSpace) bank->access(c, (a - start) % bank->size());
-            else mac.emptyBank_.access(c, 0);
+            if (!bank || a - start >= kBankSpace) return nullptr;
+            at = Address((a - start) % bank->size());
+            return bank;
         }
     } ramDecode_{*this};
     FloppyDrive internalDrive_{"internal drive", true, true, true};
